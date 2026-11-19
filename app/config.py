@@ -35,8 +35,8 @@ EXPRESSION_MODEL_URL = (
     "validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx"
 )
 
-# Numeric age regressor (InsightFace "genderage", via github.com/yakhyo/facial-analysis).
-# Only its age output is used; the gender output is ignored.
+# InsightFace "genderage" (via github.com/yakhyo/facial-analysis): numeric age
+# (features/age.py) and apparent gender for the man-woman rule (features/gender.py).
 AGE_REGRESSOR_PATH = MODEL_DIR / "genderage.onnx"
 AGE_REGRESSOR_SHA256 = "4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb"
 AGE_REGRESSOR_URL = "https://github.com/yakhyo/facial-analysis/releases/download/v0.0.1/genderage.onnx"
@@ -86,11 +86,24 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024          # 10 MB
 MAX_IMAGE_PIXELS = 16_000_000                # 16 MP: keeps memory under the free plan's 512 MB
 MIN_IMAGE_SIDE = 64                          # smaller images cannot hold usable faces
 MAX_PHOTOS = 5                               # photos per analysis in multi-photo mode
-WORKING_MAX_SIDE = 2400                      # larger photos are scaled down to this after checks
+# Larger photos are scaled down to this after checks. Render sets 1600 to stay under 512 MB.
+WORKING_MAX_SIDE = int(os.getenv("WORKING_MAX_SIDE", "2400"))
+
+# Smile is only logged (never scored). Its model needs ~70 MB of memory, so Render
+# switches it off with SMILE_CHECK=0.
+SMILE_CHECK_ENABLED = os.getenv("SMILE_CHECK", "1") == "1"
+# OpenCV threads; Render's free plan has one CPU, so 1 saves memory there (0 = OpenCV default).
+CV_THREADS = int(os.getenv("CV_THREADS", "0"))
+# Low-memory mode (Render): free the face detector and the same-person model after each
+# use instead of keeping them loaded. Costs well under a second per analysis.
+LOW_MEMORY = os.getenv("LOW_MEMORY", "0") == "1"
 ALLOWED_FORMATS = ("jpeg", "png", "webp")
 
 # ---- Detection -----------------------------------------------------------
 DETECTION_MAX_SIDE = 1600       # images are downscaled to this for detection speed
+# The detector's memory grows with image AREA (~210 MB at 1600x1600). 0 = no area cap.
+# Render sets 1_750_000 (a 1600x1067 landscape photo keeps full size; squares shrink to ~1320).
+DETECTION_MAX_PIXELS = int(os.getenv("DETECTION_MAX_PIXELS", "0"))
 DISPLAY_MAX_SIDE = 1600         # annotated image returned to the browser
 SCORE_THRESHOLD = 0.6           # YuNet confidence needed to accept a face
 NMS_THRESHOLD = 0.3

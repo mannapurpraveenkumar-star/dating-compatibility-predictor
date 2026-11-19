@@ -66,7 +66,7 @@ def show(e: dict) -> None:
               f"{fmt(p['outfit'].get('name')):10}{flags}")
     print("\nPAIRS (best first; components are 0-1, '-' = not measurable)")
     sys.path.insert(0, str(ROOT))
-    from app.matching import FACTOR_KEYS
+    from app.matching.factors import FACTOR_KEYS
     keys = FACTOR_KEYS
     if e.get("weights"):
         print("Weights used: " + ", ".join(f"{k} {v}" for k, v in e["weights"].items()))

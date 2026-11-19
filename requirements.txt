@@ -1,4 +1,4 @@
-# THE DATING GAME v2.0 — pinned for Windows + Python 3.11
+# THE DATING GAME — pinned for Windows + Python 3.11
 # Install with:  .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 #
 # Install exactly ONE OpenCV package. opencv-python, opencv-contrib-python and

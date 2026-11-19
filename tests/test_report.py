@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from app.analysis import analyse
+from app.faces.face_detector import get_detector
+from app.images.upload_checks import decode_image
+from app.pipeline import analyse
 from app.report import build_html, build_markdown
-from app.vision import decode_image, get_detector
 from tests.conftest import load
 
 

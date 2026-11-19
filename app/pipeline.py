@@ -1,10 +1,11 @@
-"""Analysis pipeline: features for each person, a rating for every pair, the likely couples.
+"""The whole analysis, step by step. Each step lives in its own file:
 
-1. Read each detected person's features (app.attributes): age, apparent gender,
-   attractiveness rating, outfit colour.
-2. Enumerate every unique pair once: n(n-1)/2, across all uploaded photos.
-3. Rate each pair on every factor and score it with the chosen weights (app.matching).
-4. Choose the best set of pairs (app.matching.predict).
+  1. Check and open each photo ........... images/upload_checks.py   (called from main.py)
+  2. Find the faces ...................... faces/face_detector.py   (called from main.py)
+  3. Read each person's features ......... features/person.py  (age, gender, attractiveness, outfit)
+  4. Count the same person once .......... faces/same_person.py     (several photos only)
+  5. Score every pair out of 100 ......... matching/pair_score.py   (factors in matching/factors.py)
+  6. Choose the couples .................. matching/choose_couples.py (rules in matching/rules.py)
 
 All per-person ratings and per-pair ratings are returned, so the website can
 show the ratings themselves, not only the matches.
@@ -12,17 +13,27 @@ show the ratings themselves, not only the matches.
 
 from __future__ import annotations
 
-import itertools
 from datetime import datetime, timezone
 
 import cv2
-import numpy as np
 
 from app import __version__, config
-from app.attributes import describe_person
-from app.identity import same_people
-from app.matching import MIN_MATCH_SCORE, factor_catalogue, is_eligible, parse_weights, predict, score_pair
-from app.vision import DecodedImage, Detection, Face, colour_hex, face_region, grey_stats, label_across_photos
+from app.faces.face import label_across_photos
+from app.faces.face_detector import Detection
+from app.faces.same_person import same_people
+from app.features.age import apply_age_answers
+from app.features.attractiveness import estimate_attractiveness
+from app.features.person import describe_person, release_models
+from app.images.drawing import colour_hex
+from app.images.face_crops import face_region
+from app.images.image_quality import grey_stats, quality_flags
+from app.images.upload_checks import DecodedImage
+from app.matching.choose_couples import MIN_MATCH_SCORE, predict
+from app.matching.factors import factor_catalogue, parse_weights
+from app.matching.pair_geometry import pair_count, pair_features, unique_pairs
+from app.matching.pair_score import score_pair
+from app.matching.rules import is_eligible
+from app.memory import release_memory
 
 RESEARCH_QUESTION = "Can a Machine Learning Model predict whether two people are meant to be together?"
 
@@ -50,96 +61,9 @@ LIMITATIONS = [
     "Look-alikes such as twins can be merged by mistake, and a very different angle can be missed.",
 ]
 
-# Numeric features per pair, in a fixed order, shared with research.py.
-PAIR_FEATURE_NAMES = [
-    "centre_distance_face_widths",
-    "size_ratio",
-    "vertical_offset_face_heights",
-    "adjacent_in_row",
-    "box_overlap_iou",
-]
-
-
-# ---------------------------------------------------------------------------
-# Pairs
-# ---------------------------------------------------------------------------
-def pair_count(n: int) -> int:
-    """Number of unique unordered pairs among n people: n(n-1)/2."""
-    if n < 0:
-        raise ValueError("n must be non-negative")
-    return n * (n - 1) // 2
-
-
-def unique_pairs(items: list) -> list[tuple]:
-    """Every unordered pair exactly once, in a stable order (A-B, A-C, ..., B-C, ...)."""
-    return list(itertools.combinations(items, 2))
-
-
-def iou(a: Face, b: Face) -> float:
-    ix = max(0, min(a.x + a.w, b.x + b.w) - max(a.x, b.x))
-    iy = max(0, min(a.y + a.h, b.y + b.h) - max(a.y, b.y))
-    inter = ix * iy
-    union = a.area + b.area - inter
-    return inter / union if union else 0.0
-
-
-def pair_features(a: Face, b: Face) -> dict[str, float]:
-    """Measurable geometry of two detected faces within the frame."""
-    mean_w = (a.w + b.w) / 2
-    mean_h = (a.h + b.h) / 2
-    dist = float(np.hypot(a.cx - b.cx, a.cy - b.cy))
-    return {
-        "centre_distance_px": round(dist, 1),
-        "centre_distance_face_widths": round(dist / mean_w, 2),
-        "size_ratio": round(min(a.area, b.area) / max(a.area, b.area), 3),
-        "vertical_offset_face_heights": round(abs(a.cy - b.cy) / mean_h, 2),
-        "adjacent_in_row": int(abs(a.index - b.index) == 1),
-        "box_overlap_iou": round(iou(a, b), 3),
-    }
-
-
-def feature_vector(features: dict[str, float]) -> list[float]:
-    return [float(features[k]) for k in PAIR_FEATURE_NAMES]
-
-
-# ---------------------------------------------------------------------------
-# Quality flags (used to warn about unreliable photos)
-# ---------------------------------------------------------------------------
-def quality_flags(stats: dict[str, float], *, face: Face | None = None) -> list[str]:
-    flags: list[str] = []
-    if stats["brightness"] < config.DARK_MEAN:
-        flags.append("Dark")
-    elif stats["brightness"] > config.BRIGHT_MEAN:
-        flags.append("Over-exposed")
-    if stats["contrast"] < config.LOW_CONTRAST_STD:
-        flags.append("Low contrast")
-    if stats["sharpness"] < config.BLUR_LAPLACIAN_VAR:
-        flags.append("Possibly blurred")
-    if face is not None:
-        if min(face.w, face.h) < config.MIN_FACE_SIDE_FOR_QUALITY:
-            flags.append("Small face")
-        if face.score < config.LOW_CONFIDENCE:
-            flags.append("Low detection confidence")
-    return flags
-
-
 # ---------------------------------------------------------------------------
 # Full analysis
 # ---------------------------------------------------------------------------
-def apply_age_answers(age: dict, answer: str | None) -> dict:
-    """The user's own answer about who is an adult always wins over the models.
-
-    The models can't reliably tell a child from an adult on small faces, but a person
-    looking at the photo can. A child marked "child" is never matched; a person
-    marked "adult" is matched using the model's estimated age for comparison.
-    """
-    if answer == "adult":
-        return {**age, "adult": True, "reason": None, "confirmed_by_user": True}
-    if answer == "child":
-        return {**age, "adult": False, "reason": "marked as under 18 by you", "confirmed_by_user": True}
-    return age
-
-
 def analyse(decoded: DecodedImage, detection: Detection, age_answers: dict[str, str] | None = None,
             weights: dict | None = None) -> dict:
     """Analyse one photo. See analyse_photos for the details."""
@@ -172,10 +96,11 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
                        "format": decoded.fmt.upper(), "quality_flags": quality_flags(grey_stats(small)),
                        "face_count": len(det.faces)})
 
+    # Step 3: read each person's features
     face_rows, people = [], {}
     for f in faces:
         img = photos[f.photo][0].image
-        person = describe_person(img, f)
+        person = describe_person(img, f, with_attractiveness=not config.LOW_MEMORY)
         person["age"] = apply_age_answers(person["age"], age_answers.get(f.label))
         people[f.label] = person
         face_rows.append({
@@ -190,7 +115,17 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
             "features": person,
         })
 
-    # The same person in two photos is one person: keep the largest face, mark the rest.
+    if config.LOW_MEMORY:
+        # Free the age models, then rate attractiveness in its own pass, then free it
+        # too before the same-person model loads: only one stage's models at a time.
+        release_models()
+        release_memory()
+        for f in faces:
+            people[f.label]["attractiveness"] = estimate_attractiveness(photos[f.photo][0].image, f)
+        release_models()
+        release_memory()
+
+    # Step 4: the same person in two photos is one person: keep the largest face, mark the rest.
     same = same_people([d.image for d, _ in photos], faces)
     for label, keep in same["duplicate_of"].items():
         people[label]["duplicate_of"] = keep
@@ -199,7 +134,7 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
         people[group[0]]["also_in"] = [{"label": x, "photo": next(f.photo for f in faces if f.label == x) + 1}
                                        for x in group[1:]]
 
-    # "Side by side" is judged among the adults of the same photo only, so a child
+    # Step 5: score every pair. "Side by side" is judged among the adults of the same photo only, so a child
     # standing between two parents does not count against them.
     adult_order = {p: [f.label for f in faces if f.photo == p and is_eligible(people[f.label])]
                    for p in range(len(photos))}
@@ -218,6 +153,7 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
         scored.append(row)
     assert len(scored) == pair_count(n)
 
+    # Step 6: choose the couples
     prediction = predict(scored, people, n)
 
     return {

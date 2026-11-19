@@ -2,9 +2,9 @@
 
 > Can a Machine Learning Model predict whether two people are meant to be together?
 
-The website answers "Unable to determine" for every pair because one photo holds
-no valid evidence about relationships. This folder shows how the question could
-be **tested** rather than assumed.
+The website predicts likely couples from appearance, but that prediction has
+never been checked against real couples. This folder shows how the question
+could be **tested** rather than assumed.
 
 ## 1. Define the label before collecting data
 "Meant to be together" cannot be measured. Pick something observable and
@@ -22,7 +22,7 @@ are currently a couple"*. Never derive the label from the photo.
 ## 3. Data format
 One row per pair in `pairs_template.csv`. Feature columns are produced by the
 app (`measurements` in the API response) and listed in
-`app/analysis.py: PAIR_FEATURE_NAMES`.
+`app/matching/pair_geometry.py: PAIR_FEATURE_NAMES`.
 
 ```
 photo_id,person_a_id,person_b_id,centre_distance_face_widths,size_ratio,vertical_offset_face_heights,adjacent_in_row,box_overlap_iou,label

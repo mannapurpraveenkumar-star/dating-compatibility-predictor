@@ -1,105 +1,324 @@
-"""Convert the SCUT-FBP5500 attractiveness model (PyTorch) to ONNX, once.
+"""Convert the SCUT-FBP5500 attractiveness weights (PyTorch .pth) into the ONNX file the app uses.
 
-The app runs models with OpenCV, which reads ONNX files, but the published
-attractiveness weights are PyTorch. Run this ONCE, in Google Colab (free) or any
-computer with PyTorch, then copy the output file into the project's models/ folder.
+No PyTorch needed: this reads the .pth file directly and builds the same
+ResNet-18 network with the small ``onnx`` package. Run it once:
 
-GOOGLE COLAB (about 5 minutes)
-  1. Open https://colab.research.google.com and create a new notebook.
-  2. In the first cell, run:
-         !pip install -q torch torchvision onnx huggingface_hub
-  3. Upload this file (left panel: Files > Upload), then in a new cell run:
-         !python convert_attractiveness_model.py
-  4. Download the file it creates, attractiveness_resnet18.onnx, from the Files panel.
-  5. Put it in F:\\THE_DATING_GAME\\models\\ and restart the app.
-     The website then shows the "Similar attractiveness" factor and each person's rating.
+  1. Download the weights (89.5 MB) in your browser:
+       https://huggingface.co/Gustrd/SCUT-FBP5500-PyTorch-Model/resolve/main/resnet18_py3.pth?download=true
+  2. Install the onnx package into the project's environment (once):
+       .\\.venv\\Scripts\\python.exe -m pip install onnx
+  3. Convert:
+       .\\.venv\\Scripts\\python.exe scripts\\convert_attractiveness_model.py "C:\\Users\\<you>\\Downloads\\resnet18_py3.pth"
+  4. Restart the app. Every person now gets an attractiveness rating (1-5).
 
-WHAT IT DOES
-  * Downloads the ResNet-18 weights trained on SCUT-FBP5500 (Liang et al., ICPR 2018)
-    from https://huggingface.co/Gustrd/SCUT-FBP5500-PyTorch-Model
-  * Wraps the network so the colour normalisation is INSIDE the ONNX file: the app
-    sends plain 0-255 RGB pixels at 224 x 224 (see app/attributes.py).
-  * Exports with ONNX opset 11, which OpenCV 4.10 reads.
-  * Prints ratings for a few test faces so you can check they look sensible (1-5).
+WHAT IT BUILDS
+  * torchvision's ResNet-18 with one output (``resnet18(num_classes=1)``), the
+    architecture the weights were trained with (see the model's README).
+  * Batch normalisation is folded into the convolutions (identical results in
+    inference, a smaller and faster file).
+  * The ImageNet colour normalisation torchvision models are trained with
+    (mean 0.485/0.456/0.406, std 0.229/0.224/0.225) is built in, so the app
+    sends plain 0-255 RGB pixels at 224 x 224 (see app/features/attractiveness.py).
+  * ONNX opset 11, which OpenCV 4.10 reads.
 
-CHECKING THE RESULT
-  The dataset paper doesn't publish its colour normalisation. This script uses
-  the standard ImageNet values that torchvision models use. If every test face
-  comes out at almost the same rating, or outside 1-5, run again with
-  --no-normalise and compare; keep whichever gives a spread of sensible ratings.
-
-LICENCE: SCUT-FBP5500 and models derived from it are for non-commercial research only.
+Weights: SCUT-FBP5500 (Liang et al., ICPR 2018), converted to PyTorch by
+Gustrd. For non-commercial research only.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
+import pickle
+import re
+import struct
 import sys
-import urllib.request
+import zipfile
+from collections import OrderedDict
+from pathlib import Path
 
 import numpy as np
 
-REPO = "Gustrd/SCUT-FBP5500-PyTorch-Model"
-WEIGHTS = "resnet18_py3.pth"
-OUT = "attractiveness_resnet18.onnx"
-TEST_FACES = {   # public-domain portraits used only to sanity-check the output range
-    "astronaut": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a0/Eileen_Collins.jpg/480px-Eileen_Collins.jpg",
-}
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "models" / "attractiveness_resnet18.onnx"
+MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+STD = np.array([0.229, 0.224, 0.225], np.float32)
+BN_EPS = 1e-5
+
+_DTYPES = {"FloatStorage": np.float32, "DoubleStorage": np.float64, "HalfStorage": np.float16,
+           "LongStorage": np.int64, "IntStorage": np.int32, "ShortStorage": np.int16,
+           "CharStorage": np.int8, "ByteStorage": np.uint8, "BoolStorage": np.bool_}
+
+
+# ---------------------------------------------------------------------------
+# Reading a PyTorch .pth file without PyTorch
+# ---------------------------------------------------------------------------
+class _StorageType:
+    def __init__(self, name):
+        self.dtype = np.dtype(_DTYPES[name])
+
+
+def _numpy_scalar(dtype, data=None):
+    """Rebuild a NumPy number saved in the file (e.g. a training score)."""
+    if data is None:
+        return dtype.type()
+    if isinstance(data, str):
+        data = data.encode("latin1")
+    return np.frombuffer(data, dtype=dtype)[0]
+
+
+def _encode(text, encoding="latin1"):
+    """Python 2 era pickles store bytes this way."""
+    return text.encode(encoding)
+
+
+def _rebuild_tensor(storage, offset, size, stride, *_):
+    data, dtype = storage
+    flat = np.frombuffer(data, dtype=dtype)
+    if not size:
+        return flat[offset:offset + 1].reshape(()).copy()
+    item = flat.itemsize
+    return np.lib.stride_tricks.as_strided(flat[offset:], shape=tuple(size),
+                                           strides=tuple(s * item for s in stride)).copy()
+
+
+class _Unpickler(pickle.Unpickler):
+    """Unpickles a PyTorch state dict into NumPy arrays, refusing any other object."""
+
+    def __init__(self, f, load_storage, build_tensors: bool = True):
+        super().__init__(f, encoding="latin1")
+        self._load_storage = load_storage
+        self._build = build_tensors
+
+    def find_class(self, module, name):
+        if module == "torch._utils" and name in ("_rebuild_tensor_v2", "_rebuild_tensor"):
+            return _rebuild_tensor if self._build else (lambda *a: None)
+        if module == "torch._utils" and name == "_rebuild_parameter":
+            return lambda data, *_: data
+        if module == "torch" and name in _DTYPES:
+            return _StorageType(name)
+        if module == "collections" and name == "OrderedDict":
+            return OrderedDict
+        # Extra values saved next to the weights, such as an epoch or a score.
+        if module in ("numpy.core.multiarray", "numpy._core.multiarray") and name == "scalar":
+            return _numpy_scalar
+        if module == "numpy" and name == "dtype":
+            return np.dtype
+        if module == "_codecs" and name == "encode":
+            return _encode
+        raise pickle.UnpicklingError(f"unexpected object in weights file: {module}.{name}")
+
+    def persistent_load(self, pid):
+        return self._load_storage(pid)
+
+
+def load_state_dict(path: Path) -> dict[str, np.ndarray]:
+    """The weights from a .pth file (see load_object and find_weights)."""
+    return find_weights(load_object(path))
+
+
+def load_object(path: Path):
+    """Read everything in a .pth file, in either PyTorch format (zip, or the older legacy one)."""
+    raw = path.read_bytes()
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        pkl = next(n for n in zf.namelist() if n.endswith("data.pkl"))
+        prefix = pkl[: -len("data.pkl")]
+
+        def load(pid):                      # ('storage', type, key, location, numel)
+            return zf.read(f"{prefix}data/{pid[2]}"), pid[1].dtype
+
+        return _Unpickler(io.BytesIO(zf.read(pkl)), load).load()
+
+    # Legacy: magic number, protocol, system info, the state dict, storage keys,
+    # then each storage as an 8-byte element count followed by its raw bytes.
+    # The bytes come AFTER the state dict, so read it twice: once to find the
+    # storages, then again to build the arrays from their bytes.
+    f = io.BytesIO(raw)
+    for _ in range(3):
+        pickle.load(f, encoding="latin1")
+    start = f.tell()
+    dtypes: dict[str, np.dtype] = {}
+
+    def note(pid):
+        dtypes[pid[2]] = pid[1].dtype
+        return None
+    _Unpickler(f, note, build_tensors=False).load()
+    data = {}
+    for key in pickle.load(f, encoding="latin1"):
+        count = struct.unpack("<q", f.read(8))[0]
+        data[key] = f.read(count * dtypes[key].itemsize)
+    f.seek(start)
+    return _Unpickler(f, lambda pid: (data[pid[2]], dtypes[pid[2]])).load()
+
+
+def describe(obj, indent: str = "", limit: int = 12) -> None:
+    """Print what a .pth file holds: keys, array shapes and other values."""
+    if isinstance(obj, dict):
+        print(f"{indent}dict with {len(obj)} entries:")
+        for i, (k, v) in enumerate(obj.items()):
+            if i == limit:
+                print(f"{indent}  ... and {len(obj) - limit} more")
+                break
+            if isinstance(v, np.ndarray):
+                print(f"{indent}  {k}: array {list(v.shape)}")
+            elif isinstance(v, (dict, list, tuple)):
+                print(f"{indent}  {k}:")
+                describe(v, indent + "    ", limit)
+            else:
+                print(f"{indent}  {k}: {type(v).__name__} {str(v)[:60]}")
+        arrays = [k for k, v in obj.items() if isinstance(v, np.ndarray)]
+        if len(arrays) > limit:
+            print(f"{indent}  last keys: " + ", ".join(f"{k} {list(obj[k].shape)}" for k in arrays[-4:]))
+    elif isinstance(obj, (list, tuple)):
+        print(f"{indent}{type(obj).__name__} of {len(obj)} items")
+        for v in obj[:limit]:
+            describe(v, indent + "  ", limit)
+    elif isinstance(obj, np.ndarray):
+        print(f"{indent}array {list(obj.shape)}")
+    else:
+        print(f"{indent}{type(obj).__name__} {str(obj)[:60]}")
+
+
+def standard_names(state: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Translate other ResNet-18 naming styles to torchvision's.
+
+    * "module.xxx"                     (saved from nn.DataParallel)  -> "xxx"
+    * "group1.conv1", "layer1.0.group1.bn2" (the SCUT-FBP5500 authors'
+      own ResNet code, which wraps layers in a "group1" block)      -> "conv1", "layer1.0.bn2"
+    * "group2.fullyconnected"          (the same code's final layer) -> "fc"
+    """
+    out = {}
+    for key, value in state.items():
+        key = key[len("module."):] if key.startswith("module.") else key
+        key = key.replace("group2.fullyconnected.", "fc.")
+        key = re.sub(r"(^|\.)group1\.", r"\1", key)
+        out[key] = value
+    return out
+
+
+def downsample_names(state: dict[str, np.ndarray], block: str) -> tuple[str, str] | None:
+    """The shortcut's conv and batch-norm prefixes in a block, whatever they are called."""
+    keys = [k for k in state if k.startswith(f"{block}.downsample.")]
+    conv = next((k[: -len(".weight")] for k in keys if k.endswith(".weight") and state[k].ndim == 4), None)
+    bn = next((k[: -len(".running_mean")] for k in keys if k.endswith(".running_mean")), None)
+    return (conv, bn) if conv and bn else None
+
+
+def find_weights(obj) -> dict[str, np.ndarray]:
+    """The file may hold the weights directly, or a checkpoint such as
+    {"state_dict": weights, "epoch": 10, "best_score": 0.89}: find the weights."""
+    if isinstance(obj, dict):
+        arrays = {k: v for k, v in obj.items() if isinstance(v, np.ndarray)}
+        if any(k.endswith("conv1.weight") for k in arrays):
+            return arrays
+        for key in ("state_dict", "model_state_dict", "model", "net", "weights"):
+            if isinstance(obj.get(key), dict):
+                return find_weights(obj[key])
+        for value in obj.values():
+            if isinstance(value, dict):
+                found = find_weights(value)
+                if found:
+                    return found
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Building ResNet-18 as ONNX
+# ---------------------------------------------------------------------------
+def build_onnx(state: dict[str, np.ndarray], normalise: bool = True):
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    state = standard_names(state)
+    nodes, inits = [], []
+
+    def const(name, array):
+        inits.append(numpy_helper.from_array(np.asarray(array, np.float32), name))
+        return name
+
+    def conv_bn(x, conv, bn, stride, pad, out):
+        w = state[f"{conv}.weight"].astype(np.float32)
+        gamma, beta = state[f"{bn}.weight"], state[f"{bn}.bias"]
+        mean, var = state[f"{bn}.running_mean"], state[f"{bn}.running_var"]
+        scale = gamma / np.sqrt(var + BN_EPS)
+        wf = w * scale[:, None, None, None]
+        bf = beta - mean * scale
+        k = w.shape[2]
+        nodes.append(helper.make_node("Conv", [x, const(f"{out}_w", wf), const(f"{out}_b", bf)], [out],
+                                      kernel_shape=[k, k], strides=[stride, stride], pads=[pad] * 4))
+        return out
+
+    def relu(x, out):
+        nodes.append(helper.make_node("Relu", [x], [out]))
+        return out
+
+    x = "input"
+    if normalise:   # 0-255 RGB -> ImageNet-normalised: (x/255 - mean)/std = x*a + b
+        a = (1.0 / (255.0 * STD)).reshape(1, 3, 1, 1)
+        b = (-MEAN / STD).reshape(1, 3, 1, 1)
+        nodes.append(helper.make_node("Mul", [x, const("norm_a", a)], ["scaled"]))
+        nodes.append(helper.make_node("Add", ["scaled", const("norm_b", b)], ["normalised"]))
+        x = "normalised"
+
+    x = relu(conv_bn(x, "conv1", "bn1", 2, 3, "stem_conv"), "stem_relu")
+    nodes.append(helper.make_node("MaxPool", [x], ["stem_pool"], kernel_shape=[3, 3], strides=[2, 2], pads=[1] * 4))
+    x = "stem_pool"
+    for layer in range(1, 5):
+        for block in range(2):
+            p = f"layer{layer}.{block}"
+            stride = 2 if layer > 1 and block == 0 else 1
+            h = relu(conv_bn(x, f"{p}.conv1", f"{p}.bn1", stride, 1, f"{p}_c1"), f"{p}_r1")
+            h = conv_bn(h, f"{p}.conv2", f"{p}.bn2", 1, 1, f"{p}_c2")
+            down = downsample_names(state, p)
+            if down is None and (stride != 1 or state[f"{p}.conv1.weight"].shape[1] != state[f"{p}.conv2.weight"].shape[0]):
+                raise ValueError(f"{p} needs a shortcut conv but none was found in the file")
+            shortcut = conv_bn(x, down[0], down[1], stride, 0, f"{p}_down") if down else x
+            nodes.append(helper.make_node("Add", [h, shortcut], [f"{p}_sum"]))
+            x = relu(f"{p}_sum", f"{p}_out")
+    nodes.append(helper.make_node("GlobalAveragePool", [x], ["pooled"]))
+    nodes.append(helper.make_node("Flatten", ["pooled"], ["flat"], axis=1))
+    nodes.append(helper.make_node("Gemm", ["flat", const("fc_w", state["fc.weight"]), const("fc_b", state["fc.bias"])],
+                                  ["rating"], transB=1))
+    graph = helper.make_graph(nodes, "scut_fbp5500_resnet18",
+                              [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 224, 224])],
+                              [helper.make_tensor_value_info("rating", TensorProto.FLOAT, [1, 1])], inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)], producer_name="the-dating-game")
+    model.ir_version = 6
+    onnx.checker.check_model(model)
+    return model
 
 
 def main() -> int:
-    import torch
-    import torchvision
-    from huggingface_hub import hf_hub_download
-
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--no-normalise", action="store_true", help="feed 0-1 RGB without ImageNet mean/std")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("weights", type=Path, help="path to resnet18_py3.pth")
+    ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--no-normalise", action="store_true", help="do not build in ImageNet normalisation")
+    ap.add_argument("--inspect", action="store_true", help="only print what the .pth file contains")
     args = ap.parse_args()
-
-    path = hf_hub_download(REPO, WEIGHTS)
-    net = torchvision.models.resnet18(num_classes=1)
-    state = torch.load(path, map_location="cpu", encoding="latin1")
-    if isinstance(state, dict) and "state_dict" in state:
-        state = state["state_dict"]
-    state = {k.replace("module.", ""): v for k, v in state.items()}
-    net.load_state_dict(state)
-    net.eval()
-
-    class Wrapped(torch.nn.Module):
-        """0-255 RGB in, 1-5 rating out."""
-
-        def __init__(self, inner, normalise: bool):
-            super().__init__()
-            self.inner = inner
-            self.normalise = normalise
-            self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
-            self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
-
-        def forward(self, x):
-            x = x / 255.0
-            if self.normalise:
-                x = (x - self.mean) / self.std
-            return self.inner(x)
-
-    model = Wrapped(net, normalise=not args.no_normalise).eval()
-    dummy = torch.zeros(1, 3, 224, 224)
-    torch.onnx.export(model, dummy, OUT, input_names=["input"], output_names=["score"], opset_version=11)
-    print(f"Saved {OUT}")
-
-    # Sanity check on real faces
     try:
-        from PIL import Image
-        for name, url in TEST_FACES.items():
-            req = urllib.request.Request(url, headers={"User-Agent": "dating-game-converter"})
-            img = Image.open(urllib.request.urlopen(req, timeout=30)).convert("RGB")
-            w, h = img.size
-            side = min(w, h)
-            img = img.crop(((w - side) // 2, 0, (w + side) // 2, side)).resize((256, 256)).crop((16, 16, 240, 240))
-            x = torch.from_numpy(np.asarray(img, dtype=np.float32)).permute(2, 0, 1)[None]
-            with torch.no_grad():
-                print(f"Test rating for {name}: {float(model(x)):.2f} (expected roughly 2-4 on a 1-5 scale)")
-    except Exception as exc:  # the check is optional
-        print(f"(Skipped the test rating: {exc})")
+        import onnx  # noqa: F401
+    except ImportError:
+        print("The onnx package is missing. Install it with:  .\\.venv\\Scripts\\python.exe -m pip install onnx")
+        return 1
+    if not args.weights.is_file():
+        print(f"File not found: {args.weights}")
+        return 1
+
+    if args.inspect:
+        describe(load_object(args.weights))
+        return 0
+    state = standard_names(load_state_dict(args.weights))
+    fc = state.get("fc.weight")
+    if fc is None or fc.shape[0] != 1 or "conv1.weight" not in state:
+        print("This file doesn't look like ResNet-18 with one output (resnet18(num_classes=1)).")
+        print("Here is what it contains; please send this to whoever is helping you:\n")
+        describe(load_object(args.weights))
+        return 1
+    model = build_onnx(state, normalise=not args.no_normalise)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(model.SerializeToString())
+    print(f"Wrote {args.out} ({args.out.stat().st_size / 1e6:.1f} MB). Restart the app to use it.")
     return 0
 
 

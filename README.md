@@ -20,7 +20,7 @@ An academic machine learning project. Upload one group photo, or up to 5 photos,
 Each factor gives a pair a rating from 0 (as different / as far apart as
 possible) to 1 (as alike / as close as possible). The score is the weighted
 average of the ratings that can be measured. All factors are defined in one
-list, `FACTORS` in `app/matching.py`.
+list, `FACTORS` in `app/matching/factors.py`.
 
 | Factor | Group | Default weight | Rating |
 |---|---|---|---|
@@ -43,12 +43,13 @@ The API takes the weights as an optional form field, JSON:
 defaults; values are clamped to 0–100. `GET /api/factors` lists the factors.
 
 ### Adding or removing a factor
-1. Write a rating function in `app/matching.py`: `def _my_factor(ctx: PairContext) -> float | None`,
+1. Write a rating function in `app/matching/factors.py`: `def rate_my_factor(pair: PairContext) -> float | None`,
    returning 0–1, or `None` when it can't be measured for that pair.
-   `ctx.pa` / `ctx.pb` are the two people's features, `ctx.geometry` their positions
+   `pair.pa` / `pair.pb` are the two people's features, `pair.geometry` their positions
    (`None` when they're in different photos).
-2. Add `Factor("my_factor", "Display name", "similarity", 10, _my_factor, "One-line description")` to `FACTORS`.
-3. If it needs a new per-person measurement, add it in `describe_person` in `app/attributes.py`.
+2. Add `Factor("my_factor", "Display name", "similarity", 10, rate_my_factor, "One-line description")` to `FACTORS`.
+3. If it needs a new per-person measurement, write it in its own file in `app/features/`
+   and call it from `describe_person` in `app/features/person.py`.
 
 The sliders, the ratings tables, the report and the log pick it up
 automatically. To switch a factor off by default, set its weight to 0; to
@@ -60,10 +61,15 @@ The rating comes from a ResNet-18 trained on the SCUT-FBP5500 research dataset
 non-commercial research use only). It reflects those raters' taste and is
 unreliable for other groups, so the app uses it only as **similarity** between
 two people (the *matching hypothesis*) and shows each rating with that warning.
-The weights are published in PyTorch format, so convert them **once**:
-run `scripts/convert_attractiveness_model.py` in Google Colab (instructions at
-the top of the file) and put the resulting `attractiveness_resnet18.onnx` in
-`models\`. Without it, the factor is skipped and the page says "not installed".
+The weights are published in PyTorch format, so convert them **once** (no PyTorch needed):
+
+1. Download `resnet18_py3.pth` (89.5 MB) in your browser:
+   https://huggingface.co/Gustrd/SCUT-FBP5500-PyTorch-Model/resolve/main/resnet18_py3.pth?download=true
+2. `.\.venv\Scripts\python.exe -m pip install onnx`
+3. `.\.venv\Scripts\python.exe scripts\convert_attractiveness_model.py "%USERPROFILE%\Downloads\resnet18_py3.pth"`
+
+This writes `models\attractiveness_resnet18.onnx` (44.7 MB). Restart the app.
+To use it on Render, commit that file and push. Without it, the factor is skipped and the page says "not installed".
 
 Age carries the most weight because partners' ages are strongly correlated in
 population studies (around r ≈ 0.8), far more than height (around r ≈ 0.2).
@@ -192,22 +198,43 @@ safeguard and the research harness.
 ```
 THE_DATING_GAME/
 ├── app/
-│   ├── __init__.py      version
-│   ├── config.py        all limits and thresholds in one place
-│   ├── main.py          FastAPI routes: /, /api/health, /api/factors, /api/analyse
-│   ├── vision.py        validation, YuNet detection, crops, annotation, multi-photo labels
-│   ├── attributes.py    per-person features: age, gender, attractiveness, expression, outfit
-│   ├── matching.py      THE FACTOR LIST, pair ratings, weights, choosing the pairs
-│   ├── analysis.py      runs the pipeline over one or more photos and builds the result
-│   ├── report.py        Markdown and self-contained HTML report (incl. all ratings)
-│   ├── debuglog.py      background log of measurements (never images)
-│   └── research.py      offline experiment harness (not used by the website)
+│   ├── __init__.py              version
+│   ├── config.py                all limits and thresholds in one place
+│   ├── main.py                  website and API: /, /api/health, /api/factors, /api/analyse
+│   ├── pipeline.py              runs the steps below in order and builds the result
+│   ├── images/
+│   │   ├── upload_checks.py     step 1: check the file type and size, open the photo
+│   │   ├── face_crops.py        cut faces out for the models and the thumbnails
+│   │   ├── image_quality.py     brightness, contrast, sharpness (blur) and warnings
+│   │   └── drawing.py           boxes, labels and the line joining each couple
+│   ├── faces/
+│   │   ├── face.py              one detected face; labels Person A, B, C ...
+│   │   ├── face_detector.py     step 2: find faces (YuNet model)
+│   │   └── same_person.py       step 4: same person in two photos (SFace model)
+│   ├── features/                step 3: one file per thing we read about a person
+│   │   ├── onnx_model.py        loads and runs any pre-trained ONNX model
+│   │   ├── age.py               age (InsightFace + Adience) and the adult check
+│   │   ├── gender.py            apparent gender (InsightFace)
+│   │   ├── attractiveness.py    1-5 rating (SCUT-FBP5500 ResNet-18)
+│   │   ├── outfit_colour.py     clothing colour (k-means, CIELAB), no ML
+│   │   ├── smile.py             expression (FER+), logged only, never scored
+│   │   └── person.py            reads all of the above for one person
+│   ├── matching/
+│   │   ├── rules.py             who may be paired: adults, counted once, man-woman
+│   │   ├── pair_geometry.py     distance, size and position of two faces
+│   │   ├── factors.py           THE FACTOR LIST, each factor's 0-1 rating, the weights
+│   │   ├── pair_score.py        step 5: weighted average -> match score out of 100
+│   │   └── choose_couples.py    step 6: best set of couples (dynamic programming)
+│   ├── report.py                Markdown and self-contained HTML report (incl. all ratings)
+│   ├── debug_log.py             background log of measurements (never images)
+│   ├── memory.py                keeps memory low on Render
+│   └── research.py              offline experiment harness (not used by the website)
 ├── models/              YuNet, age, gender and expression ONNX models + notes
 ├── research/            protocol and CSV template for consented data
 ├── scripts/
 │   ├── diagnose_env.py  environment and OpenCV diagnostics
 │   ├── download_model.py
-│   ├── convert_attractiveness_model.py   one-off conversion, run in Google Colab
+│   ├── convert_attractiveness_model.py   one-off .pth -> ONNX conversion (no PyTorch needed)
 │   └── show_log.py      read the measurement log
 ├── render.yaml          Render deployment settings
 ├── static/              index.html, style.css, script.js, favicon.svg

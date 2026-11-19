@@ -1,4 +1,4 @@
-"""Same person in several photos is counted once (app.identity)."""
+"""Same person in several photos is counted once (app/faces/same_person.py)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, identity, main
-from app.identity import find_same_people
-from app.matching import exclusion_reason, is_eligible, predict
-from app.vision import Face
+from app import config, main
+from app.faces import same_person
+from app.faces.face import Face
+from app.faces.same_person import find_same_people
+from app.matching.choose_couples import predict
+from app.matching.rules import exclusion_reason, is_eligible
 from tests.conftest import load
 
 client = TestClient(main.app)
-needs_model = pytest.mark.skipif(not identity.recognizer.available, reason="SFace model not downloaded")
+needs_model = pytest.mark.skipif(not same_person.recognizer.available, reason="SFace model not downloaded")
 
 
 def face(label: str, photo: int, size: int = 100, index: int = 0) -> Face:

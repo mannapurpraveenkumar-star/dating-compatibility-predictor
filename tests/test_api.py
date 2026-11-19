@@ -166,7 +166,7 @@ def test_weights_are_applied(no_gender_rule):
 def test_bad_weights_fall_back_to_defaults():
     body = client.post("/api/analyse", files={"photo": ("g.jpg", load("group_four.jpg"), "image/jpeg")},
                        data={"weights": "not json"}).json()
-    from app.matching import DEFAULT_WEIGHTS
+    from app.matching.factors import DEFAULT_WEIGHTS
     assert body["weights"] == DEFAULT_WEIGHTS
 
 

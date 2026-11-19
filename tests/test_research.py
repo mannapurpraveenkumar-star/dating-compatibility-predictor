@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from app.analysis import PAIR_FEATURE_NAMES
+from app.matching.pair_geometry import PAIR_FEATURE_NAMES
 from app.research import (
     Dataset,
     connected_groups,

@@ -4,15 +4,11 @@ import json
 
 import pytest
 
-from app.analysis import (
-    PAIR_FEATURE_NAMES,
-    analyse,
-    feature_vector,
-    pair_count,
-    pair_features,
-    unique_pairs,
-)
-from app.vision import Detection, Face, decode_image, get_detector
+from app.faces.face import Face
+from app.faces.face_detector import Detection, get_detector
+from app.images.upload_checks import decode_image
+from app.matching.pair_geometry import PAIR_FEATURE_NAMES, feature_vector, pair_count, pair_features, unique_pairs
+from app.pipeline import analyse
 from tests.conftest import load
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 
 import cv2
@@ -17,21 +18,26 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from app import __version__, config, debuglog
-from app.analysis import analyse_photos
-from app.attributes import age_model, age_regressor, attractiveness_model, expression_model
-from app.identity import recognizer
-from app.matching import MIN_MATCH_SCORE, factor_catalogue
+from app import __version__, config, debug_log
+from app.faces.face_detector import get_detector
+from app.faces.same_person import recognizer
+from app.features.age import adience_model, insightface_model
+from app.features.attractiveness import attractiveness_model
+from app.features.smile import ferplus_model
+from app.images.drawing import annotate, colour_hex, to_data_url
+from app.images.face_crops import crop_face
+from app.images.upload_checks import VisionError, decode_image
+from app.matching.choose_couples import MIN_MATCH_SCORE
+from app.matching.factors import factor_catalogue
+from app.memory import release_memory
+from app.pipeline import analyse_photos
 from app.report import build_html, build_markdown
-from app.vision import (
-    VisionError,
-    annotate,
-    colour_hex,
-    crop_face,
-    decode_image,
-    get_detector,
-    to_data_url,
-)
+
+if config.CV_THREADS:
+    cv2.setNumThreads(config.CV_THREADS)
+
+# One analysis at a time: two at once would double memory on a 512 MB server.
+_analysis_lock = threading.Lock()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dating_game")
@@ -69,8 +75,8 @@ def health():
         "opencv_version": cv2.__version__,
         "detector": "YuNet (cv2.FaceDetectorYN)",
         "detector_ready": detector_ready,
-        "age_model": age_model.available and age_regressor.available,
-        "expression_model": expression_model.available,
+        "age_model": adience_model.available and insightface_model.available,
+        "expression_model": ferplus_model.available,
         "attractiveness_model": attractiveness_model.available,
         "same_person_model": recognizer.available,
         "detector_error": detector_error,
@@ -120,6 +126,9 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
                 exc.message = f"Photo {i + 1}: {exc.message}"
             raise
         photos.append((decoded, get_detector().detect(decoded.image)))
+    if config.LOW_MEMORY:
+        get_detector().release()
+        release_memory()
     result = analyse_photos(photos, age_answers, weights)
 
     pairs = [p["pair"] for p in result["prediction"]["pairs"]]
@@ -135,10 +144,18 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
     result["annotated_images"] = annotated
     result["annotated_image"] = annotated[0]
     result["crops"] = crops
-    result["log_id"] = debuglog.record(result)   # features and scores only, never the image
+    result["log_id"] = debug_log.record(result)   # features and scores only, never the image
     result["report_markdown"] = build_markdown(result)
     result["report_html"] = build_html(result, annotated, crops)
     return result
+
+
+def _process_one_at_a_time(*args):
+    with _analysis_lock:
+        try:
+            return _process(*args)
+        finally:
+            release_memory()
 
 
 @app.get("/api/factors")
@@ -182,7 +199,7 @@ async def analyse_photo(request: Request):
         await form.close()  # releases any spooled temporary file immediately
 
     try:
-        result = await run_in_threadpool(_process, datas, age_answers, weights)
+        result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights)
     except VisionError as exc:
         log.info("Rejected upload: %s (%d photos)", exc.code, len(datas))
         raise _error(exc.status_code, exc.code, exc.message)

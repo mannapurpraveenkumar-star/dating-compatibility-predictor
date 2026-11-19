@@ -26,3 +26,11 @@ If the file is missing or corrupted, run:
 
 Checksums are in `app/config.py`. Without these files the app still runs, but nobody can be confirmed as an adult, so no pairs are predicted.
 Check each model's licence and training data on its source page before any use beyond this academic project.
+
+## Attractiveness model (optional)
+
+| File | Source | Purpose |
+|---|---|---|
+| `attractiveness_resnet18.onnx` (44.7 MB) | ResNet-18 trained on [SCUT-FBP5500](https://github.com/HCIILAB/SCUT-FBP5500-Database-Release) (Liang et al., ICPR 2018); PyTorch weights from [Gustrd/SCUT-FBP5500-PyTorch-Model](https://huggingface.co/Gustrd/SCUT-FBP5500-PyTorch-Model) | Each person's attractiveness rating, 1-5. Non-commercial research use only. |
+
+Not downloaded automatically. Make it once with `scripts/convert_attractiveness_model.py` (see the main README).

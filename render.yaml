@@ -12,3 +12,16 @@ services:
         value: 3.11.9
       - key: DEBUG_LOG
         value: "0"
+      # Memory: the free plan has 512 MB. These keep an analysis of 5 photos under it.
+      - key: SMILE_CHECK
+        value: "0"
+      - key: WORKING_MAX_SIDE
+        value: "1600"
+      - key: DETECTION_MAX_PIXELS
+        value: "1750000"
+      - key: LOW_MEMORY
+        value: "1"
+      - key: CV_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
+        value: "2"

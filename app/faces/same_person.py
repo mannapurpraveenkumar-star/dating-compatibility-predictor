@@ -1,4 +1,4 @@
-"""Same person in several photos: count them once.
+"""Step 4 (several photos only): spot the same person in two photos and count them once.
 
 In multi-photo mode the same person can appear in two uploads. Without this
 check they would be two "people" and could be paired twice (or with themselves).
@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from app import config
-from app.vision import Face
+from app.faces.face import Face
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,10 @@ class _Recognizer:
     def available(self) -> bool:
         return (config.SAME_PERSON_CHECK_ENABLED and hasattr(cv2, "FaceRecognizerSF")
                 and self.path.is_file() and not self._failed)
+
+    def release(self) -> None:
+        with self._lock:
+            self._rec = None
 
     def embed(self, image: np.ndarray, face: Face) -> np.ndarray | None:
         if not self.available or len(face.landmarks) < 5 or min(face.w, face.h) < config.SAME_PERSON_MIN_FACE:
@@ -133,4 +137,6 @@ def same_people(photos_images: list[np.ndarray], faces: list[Face]) -> dict:
     if len({f.photo for f in faces}) < 2 or not recognizer.available:
         return empty
     embeddings = {f.label: recognizer.embed(photos_images[f.photo], f) for f in faces}
+    if config.LOW_MEMORY:
+        recognizer.release()
     return {**find_same_people(faces, embeddings), "checked": recognizer.available}

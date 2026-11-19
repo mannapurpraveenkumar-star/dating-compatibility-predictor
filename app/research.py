@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from app.analysis import PAIR_FEATURE_NAMES
+from app.matching.pair_geometry import PAIR_FEATURE_NAMES
 
 ID_COLUMNS = ["photo_id", "person_a_id", "person_b_id"]
 LABEL_COLUMN = "label"

@@ -3,15 +3,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from app import attributes
-from app.attributes import (
-    colour_name,
-    delta_e,
-    describe_person,
-    dominant_colour,
-    measure_outfit,
-)
-from app.vision import Face, decode_image, get_detector
+from app.faces.face import Face
+from app.faces.face_detector import get_detector
+from app.features import age, attractiveness, smile
+from app.features.onnx_model import OnnxModel
+from app.features.outfit_colour import colour_name, delta_e, dominant_colour, lab_to_bgr, measure_outfit
+from app.features.person import describe_person
+from app.images.upload_checks import decode_image
 from tests.conftest import load
 
 
@@ -34,7 +32,7 @@ def test_dominant_colour_ignores_minority_pixels():
     px[:800] = (200, 30, 30)        # 80 % blue
     px[800:] = (30, 30, 200)        # 20 % red
     lab = dominant_colour(px)
-    assert colour_name(attributes.lab_to_bgr(lab)) == "blue"
+    assert colour_name(lab_to_bgr(lab)) == "blue"
 
 
 def test_outfit_not_visible_when_body_out_of_frame():
@@ -55,9 +53,9 @@ def test_real_photo_features():
 
 
 def test_missing_models_are_optional(monkeypatch, tmp_path):
-    monkeypatch.setattr(attributes, "age_model", attributes._OnnxModel(tmp_path / "x.onnx", "Age"))
-    monkeypatch.setattr(attributes, "age_regressor", attributes._OnnxModel(tmp_path / "z.onnx", "Age"))
-    monkeypatch.setattr(attributes, "expression_model", attributes._OnnxModel(tmp_path / "y.onnx", "Expression"))
+    monkeypatch.setattr(age, "adience_model", OnnxModel(tmp_path / "x.onnx", "Age"))
+    monkeypatch.setattr(age, "insightface_model", OnnxModel(tmp_path / "z.onnx", "Age"))
+    monkeypatch.setattr(smile, "ferplus_model", OnnxModel(tmp_path / "y.onnx", "Expression"))
     d = decode_image(load("single_face.jpg"))
     f = get_detector().detect(d.image).faces[0]
     p = describe_person(d.image, f)
@@ -97,7 +95,7 @@ class FakeRater:
 
 
 def test_attractiveness_rating_when_model_installed(monkeypatch):
-    monkeypatch.setattr(attributes, "attractiveness_model", FakeRater())
+    monkeypatch.setattr(attractiveness, "attractiveness_model", FakeRater())
     d = decode_image(load("single_face.jpg"))
     f = get_detector().detect(d.image).faces[0]
     rating = describe_person(d.image, f)["attractiveness"]
@@ -105,7 +103,7 @@ def test_attractiveness_rating_when_model_installed(monkeypatch):
 
 
 def test_attractiveness_absent_without_model(monkeypatch, tmp_path):
-    monkeypatch.setattr(attributes, "attractiveness_model", attributes._OnnxModel(tmp_path / "none.onnx", "A"))
+    monkeypatch.setattr(attractiveness, "attractiveness_model", OnnxModel(tmp_path / "none.onnx", "A"))
     d = decode_image(load("single_face.jpg"))
     f = get_detector().detect(d.image).faces[0]
     assert describe_person(d.image, f)["attractiveness"] is None

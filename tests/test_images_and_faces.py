@@ -7,18 +7,17 @@ import cv2
 import numpy as np
 import pytest
 
-from app import config, vision
-from app.vision import (
+from app import config
+from app.faces.face import Face, person_letter
+from app.faces.face_detector import FaceDetector, get_detector
+from app.images.drawing import annotate
+from app.images.face_crops import crop_face
+from app.images.upload_checks import (
     DetectionError,
     DetectorUnavailableError,
-    FaceDetector,
     ImageValidationError,
-    annotate,
-    crop_face,
     decode_image,
-    get_detector,
     header_dimensions,
-    person_letter,
     sniff_format,
 )
 from tests.conftest import load
@@ -186,7 +185,7 @@ def test_crops_are_square_and_fixed_size(group_jpg):
 
 def test_crop_near_edge_is_padded_not_failing():
     img = np.full((200, 200, 3), 128, np.uint8)
-    face = vision.Face(0, "Person A", "A", 0, 0, 60, 60, 0.9)
+    face = Face(0, "Person A", "A", 0, 0, 60, 60, 0.9)
     assert crop_face(img, face).shape == (config.CROP_SIZE, config.CROP_SIZE, 3)
 
 

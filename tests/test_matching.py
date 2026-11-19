@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from app.analysis import pair_features
-from app.matching import DEFAULT_WEIGHTS, FACTORS, parse_weights, MIN_MATCH_SCORE, is_eligible, match_level, predict, score_pair
-from app.vision import Face
+from app.faces.face import Face
+from app.matching.choose_couples import MIN_MATCH_SCORE, predict
+from app.matching.factors import DEFAULT_WEIGHTS, FACTORS, parse_weights
+from app.matching.pair_geometry import pair_features
+from app.matching.pair_score import match_level, score_pair
+from app.matching.rules import is_eligible
 
 
 def face(i, x, y=100, w=80, h=100):
