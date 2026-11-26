@@ -71,6 +71,18 @@ The weights are published in PyTorch format, so convert them **once** (no PyTorc
 This writes `models\attractiveness_resnet18.onnx` (44.7 MB). Restart the app.
 To use it on Render, commit that file and push. Without it, the factor is skipped and the page says "not installed".
 
+**Measuring how well it agrees with people.** Attractiveness levels are ordered
+(1 < 2 < … < 5), so `scripts\evaluate_attractiveness.py` reports measures made
+for ordered ratings, overall and separately for Asian and white women and men:
+MAE, RMSE, Pearson and Spearman correlation on the scores; exact and
+within-one accuracy, quadratic weighted kappa, macro F1 and a confusion matrix
+on whole levels; and how much the 60 human raters agree with each other
+(ICC and Krippendorff's alpha). Download the SCUT-FBP5500 dataset from
+https://github.com/HCIILAB/SCUT-FBP5500-Database-Release , then run it on the
+test list (see the top of the script for the command). The report is written to
+`reports\attractiveness_evaluation\`. The question it answers is how closely the
+model reproduces **this group of raters'** ratings, not whether anyone "is" attractive.
+
 Age carries the most weight because partners' ages are strongly correlated in
 population studies (around r ≈ 0.8), far more than height (around r ≈ 0.2).
 Smiles are measured and logged but **not scored**: almost everyone smiles in a
@@ -169,6 +181,17 @@ Open **http://127.0.0.1:8000** in your browser. Stop the server with `Ctrl+C`.
 Health check: http://127.0.0.1:8000/api/health should show `"status": "ok"` and `"detector_ready": true`.
 API docs (from FastAPI): http://127.0.0.1:8000/docs
 
+**The three pages**
+
+| Address | Who it's for | What it shows |
+|---|---|---|
+| `/` | Users | Small square photos, the predicted couples and their scores, **Everyone's ratings** (age, apparent gender, attractiveness 1–5 and outfit for each person; nobody who may be under 18 is rated), and the **Importance of each factor** sliders with Recalculate. "Help us check ages" appears only when some faces are too small to judge. |
+| `/#/pairs` | Users, via **See other pairs** | Every other pair's score and a short reason it wasn't matched |
+| `/#/developer` | You (not linked anywhere) | Every person's and every pair's full ratings, statuses, report downloads, model status and the attractiveness evaluation |
+
+Open the developer page in the same browser tab after analysing photos, so it has the results to show. It is
+hidden, not protected: anyone who types the address can open it.
+
 ## 3. Testing
 
 ### Automatic
@@ -228,13 +251,17 @@ THE_DATING_GAME/
 │   ├── report.py                Markdown and self-contained HTML report (incl. all ratings)
 │   ├── debug_log.py             background log of measurements (never images)
 │   ├── memory.py                keeps memory low on Render
-│   └── research.py              offline experiment harness (not used by the website)
+│   ├── research.py              offline experiment harness (not used by the website)
+│   └── evaluation/              offline: how well attractiveness agrees with people
+│       ├── ordinal_metrics.py   MAE, RMSE, correlations, within-one, QWK, F1, confusion matrix
+│       └── rater_agreement.py   ICC and Krippendorff's alpha between human raters
 ├── models/              YuNet, age, gender and expression ONNX models + notes
 ├── research/            protocol and CSV template for consented data
 ├── scripts/
 │   ├── diagnose_env.py  environment and OpenCV diagnostics
 │   ├── download_model.py
 │   ├── convert_attractiveness_model.py   one-off .pth -> ONNX conversion (no PyTorch needed)
+│   ├── evaluate_attractiveness.py        measures the attractiveness model on SCUT-FBP5500
 │   └── show_log.py      read the measurement log
 ├── render.yaml          Render deployment settings
 ├── static/              index.html, style.css, script.js, favicon.svg
@@ -298,9 +325,21 @@ At most 40 faces (780 pairs) are analysed. If more are found, the most confident
 
 ## 7. Privacy
 
-- Uploads are decoded from memory and **never written to disk**. The multipart
-  form is closed straight after reading, so no temporary file remains.
-- Nothing is stored between requests; responses are sent with `Cache-Control: no-store`.
+- Uploads are decoded from memory and **never written to disk**, unless the user ticks
+  **"Help improve the model"** (below). The multipart form is closed straight after reading,
+  so no temporary file remains.
+- Nothing else is stored between requests; responses are sent with `Cache-Control: no-store`.
+- **Photos shared for training (opt-in only).** Under the upload there is an optional tick box,
+  unticked by default: *"I agree that these photos and their results may be kept and used to
+  train and test the model. I have permission from everyone in the photos, and from a parent or
+  guardian for anyone under 18."* Only when it is ticked, `app\consent_store.py` saves the photos
+  and a `record.json` (what the app found, plus the consent text) in `data\consented\<reference>\`.
+  The user is shown the 8-character reference so the upload can be deleted on request: delete that
+  folder. Recalculating never saves again. `data\` is in `.gitignore`, so these photos are never
+  pushed. Turn collection off with the environment variable `CONSENT_COLLECTION=0`.
+  **Get your supervisor's and the university's ethics approval before collecting photos from the
+  public or training on them.** On Render's free plan the disk is wiped on every deploy and restart,
+  so photos shared on the live site do not last; collect locally, or add a persistent disk.
 - Server logs contain only counts, sizes, timings and error codes. They never contain filenames or image data.
 - **Debug log:** each analysis appends its measurements to `logs\analysis_log.jsonl` on this computer: face boxes, age estimates from both models, child signal, smile score, outfit colour, every pair's score breakdown and the result. It never stores the photo, face crops or the filename. Read it with `scripts\show_log.py` (add `--last 5`, or `--csv people.csv` to open it in Excel). Turn it off with `DEBUG_LOG_ENABLED = False` in `app\config.py`.
 - No identification: no database, no names. Face matching (SFace) is used only in multi-photo mode, to spot the same person in two of your photos; the face "fingerprints" exist only while the request runs and are never stored or logged.

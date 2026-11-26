@@ -11,6 +11,12 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = PROJECT_ROOT / "static"
 MODEL_DIR = PROJECT_ROOT / "models"
+# Written by scripts/evaluate_attractiveness.py; shown on the developer page.
+EVALUATION_REPORT_PATH = PROJECT_ROOT / "reports" / "attractiveness_evaluation" / "report.md"
+EVALUATION_RESULTS_PATH = EVALUATION_REPORT_PATH.with_name("results.json")
+# Photos kept ONLY when the user ticks "Help improve the model" (app/consent_store.py).
+CONSENT_DIR = PROJECT_ROOT / "data" / "consented"
+CONSENT_COLLECTION_ENABLED = os.getenv("CONSENT_COLLECTION", "1") == "1"
 
 # YuNet face detector (OpenCV Zoo, MIT licence). See models/README.md.
 YUNET_MODEL_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"

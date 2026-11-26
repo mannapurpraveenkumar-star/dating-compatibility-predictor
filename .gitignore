@@ -13,6 +13,7 @@ Thumbs.db
 
 # Debug log (features and scores of analysed photos)
 logs/
+reports/
 
 # Never commit participant data or user photos
 research/*.csv
@@ -20,3 +21,6 @@ research/*.csv
 uploads/
 *.report.html
 dating-game-report-*
+
+# photos users agreed to share (real people; never push)
+data/

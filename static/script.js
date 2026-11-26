@@ -9,7 +9,14 @@
     status: $("status"), error: $("error"), limits: $("limits"),
     results: $("results"), count: $("count-line"), annotatedList: $("annotated-list"),
     galleryBlock: $("gallery-block"), gallery: $("gallery"),
-    matchList: $("match-list"), matchNote: $("match-note"),
+    matchList: $("match-list"), matchNote: $("match-note"), photosNote: $("photos-note"),
+    otherPairs: $("other-pairs"), pairsEmpty: $("pairs-empty"), otherPairsLink: $("other-pairs-link"),
+    peopleSimple: $("people-simple"), peoplePanel: $("people-panel"),
+    consent: $("consent"), consentBlock: $("consent-block"), consentThanks: $("consent-thanks"),
+    viewMain: $("view-main"), viewPairs: $("view-pairs"), viewDev: $("view-dev"), devBadge: $("dev-badge"),
+    devEmpty: $("dev-empty"), devResults: $("dev-results"), devStatus: $("dev-status"),
+    evaluationNote: $("evaluation-note"), evaluationReport: $("evaluation-report"), evaluationView: $("evaluation-view"), modelsNote: $("models-note"),
+    viewer: $("viewer"), viewerImg: $("viewer-img"), viewerCaption: $("viewer-caption"), viewerClose: $("viewer-close"),
     weightsPanel: $("weights-panel"), weightList: $("weight-list"), recalc: $("recalc"),
     presetSimilarity: $("preset-similarity"), presetPosition: $("preset-position"),
     ratingsPanel: $("ratings-panel"), peopleTable: $("people-table"), pairsTable: $("pairs-table"), attrNote: $("attr-note"),
@@ -26,6 +33,7 @@
   let factors = [];          // [{key, name, group, default_weight, description}]
   let weights = null;        // {key: 0-100}; null until the factor list has loaded
   let answers = null;        // the user's "Check ages" answers, kept for recalculations
+  let askedToKeep = false;   // consent is sent with the first analysis only, never with recalculations
 
   // ---- helpers -------------------------------------------------------------
   function el(tag, props = {}, ...children) {
@@ -41,8 +49,10 @@
   }
 
   function setStatus(text, busy = false) {
-    els.status.textContent = text;
-    els.status.classList.toggle("busy", busy);
+    for (const node of [els.status, els.devStatus]) {
+      node.textContent = text;
+      node.classList.toggle("busy", busy);
+    }
   }
 
   function showError(text) {
@@ -57,15 +67,19 @@
   const pct = (v) => (v === null || v === undefined ? "–" : String(Math.round(v * 100)));
 
   // ---- limits and factors from the server --------------------------------
+  let health = null;
   fetch("/api/health")
     .then((r) => r.json())
     .then((h) => {
+      health = h;
+      renderModels();
       if (h.limits) {
         maxBytes = h.limits.max_upload_mb * 1024 * 1024;
         maxPhotos = h.limits.max_photos || maxPhotos;
         els.limits.textContent = `JPEG, PNG or WebP, up to ${maxPhotos} photos of ${h.limits.max_upload_mb} MB each`;
       }
       if (!h.detector_ready) showError(`The face detector isn't ready: ${h.detector_error}`);
+      els.consentBlock.hidden = h.consent_collection === false;
     })
     .catch(() => showError("Can't reach the server. Check that it is running, then reload this page."));
 
@@ -102,7 +116,7 @@
     previewUrls.forEach((u) => URL.revokeObjectURL(u));
     previewUrls = files.map((f) => URL.createObjectURL(f));
     els.strip.replaceChildren(...previewUrls.map((u, i) =>
-      el("img", { src: u, alt: `Preview of photo ${i + 1}`, class: files.length > 1 ? "thumb" : "single" })));
+      el("img", { src: u, alt: `Preview of photo ${i + 1}`, class: "thumb" })));
     els.strip.hidden = false;
     els.dropEmpty.hidden = true;
     els.fileName.textContent = files.length === 1
@@ -110,9 +124,8 @@
       : `${files.length} photos: faces from all of them form one group`;
     els.fileName.hidden = false;
     els.analyse.disabled = false;
-    els.analyse.textContent = files.length > 1 ? "Analyse Photos" : "Analyse Photo";
     els.change.hidden = false;
-    setStatus(`Ready. Press ${els.analyse.textContent}.`);
+    setStatus("Ready. Press Find couples.");
   }
 
   els.input.addEventListener("change", () => chooseFiles(els.input.files));
@@ -133,7 +146,8 @@
   els.form.addEventListener("submit", (e) => {
     e.preventDefault();
     answers = null;
-    run("Finding faces and measuring the photos…");
+    askedToKeep = els.consent.checked;
+    run("Looking at everyone in the photos…");
   });
 
   async function run(message) {
@@ -149,6 +163,8 @@
       body.append("children", answers.children.join(","));
     }
     if (weights) body.append("weights", JSON.stringify(weights));
+    if (askedToKeep) body.append("consent", "yes");
+    askedToKeep = false;
     try {
       const res = await fetch("/api/analyse", { method: "POST", body });
       let data = null;
@@ -204,7 +220,9 @@
     const unreadable = (age) => ["face too small to check age", "face too blurry to check age",
       "age could not be checked"].includes(age.reason);
     const cropOf = Object.fromEntries(r.crops.map((c) => [c.label, c]));
-    els.ageList.replaceChildren(...r.faces.filter((f) => !f.features.duplicate_of).map((f) => {
+    // Only the people the app couldn't judge (and anyone the user already answered for).
+    const needed = (f) => unreadable(f.features.age || {}) || (f.features.age || {}).confirmed_by_user;
+    els.ageList.replaceChildren(...r.faces.filter((f) => !f.features.duplicate_of && needed(f)).map((f) => {
       const age = f.features.age || {};
       const crop = cropOf[f.label];
       const name = `age-${f.letter}`;
@@ -223,8 +241,9 @@
           el("div", { class: "age-opts", role: "radiogroup", ariaLabel: `Age group of ${f.label}` },
             radio("adult", "Adult"), radio("child", "Under 18"))));
     }));
-    els.ageCheck.hidden = r.face_count < 2;
-    els.ageCheck.open = Boolean(r.prediction.needs_age_check);
+    // Shown only when the app needs help: someone's face was too small or blurry to check.
+    const needsHelp = r.prediction.needs_age_check || r.faces.some((f) => !f.features.duplicate_of && unreadable(f.features.age || {}));
+    els.ageCheck.hidden = !needsHelp && !answers;
   }
 
   els.findPairs.addEventListener("click", () => {
@@ -233,14 +252,12 @@
       const picked = li.querySelector("input:checked");
       if (picked) answers[picked.value === "adult" ? "adults" : "children"].push(li.dataset.label);
     }
-    run("Finding pairs with your answers…");
+    run("Finding couples with your answers…");
   });
 
   // ---- score breakdown on each match card -----------------------------------
   function breakdown(rows, uninstalled = []) {
     const measured = rows.filter((b) => b.points !== null);
-    const missing = rows.filter((b) => b.status === "not measurable" && !uninstalled.includes(b.feature))
-      .map((b) => b.name.toLowerCase());
     const list = el("ul", { class: "breakdown", ariaLabel: "How the score was made" },
       ...measured.map((b) => el("li", {},
         el("span", { class: "bd-name" }, b.name),
@@ -248,9 +265,38 @@
           el("span", { class: "bd-max", style: `width:${b.max_points}%` },
             el("span", { class: "bd-fill", style: `width:${b.max_points ? (100 * b.points) / b.max_points : 0}%` }))),
         el("span", { class: "bd-pts" }, `+${Math.round(b.points)} of ${Math.round(b.max_points)}`))));
-    const wrap = el("div", {}, list);
-    if (missing.length) wrap.append(el("p", { class: "bd-note" }, `Not measurable for this pair: ${missing.join(", ")}.`));
-    return wrap;
+    return el("div", {}, list);
+  }
+
+  // ---- why each pair was or wasn't chosen (shared by the list and the table) ----
+  function pairStatus(r) {
+    const partner = {};
+    for (const x of r.prediction.pairs) { partner[x.pair[0]] = x.pair[1]; partner[x.pair[1]] = x.pair[0]; }
+    const reasonOf = Object.fromEntries(r.prediction.excluded_people.map((x) => [x.label, x.reason]));
+    const dupOf = Object.fromEntries(r.faces.filter((f) => f.features.duplicate_of)
+      .map((f) => [f.label, f.features.duplicate_of]));
+    const cutOff = r.min_match_score ?? 35;
+    return (p) => {
+      if (partner[p.a] === p.b) return { key: "chosen", text: "Predicted couple" };
+      if (dupOf[p.a] === p.b || dupOf[p.b] === p.a) return { key: "same", text: "The same person in two photos" };
+      if (dupOf[p.a] || dupOf[p.b]) {
+        const rep = dupOf[p.a] ? p.a : p.b;
+        return { key: "same", text: `${rep} is the same person as ${dupOf[rep]}` };
+      }
+      const out = [p.a, p.b].find((x) => reasonOf[x]);
+      if (out) {
+        const why = reasonOf[out] === "may be under 18" ? "may be under 18"
+          : reasonOf[out] === "marked as under 18 by you" ? "is under 18 (your answer)"
+            : reasonOf[out].startsWith("face too") ? `’s ${reasonOf[out].replace("face ", "face is ")}` : reasonOf[out];
+        const known = ["may be under 18", "is under 18 (your answer)"].includes(why) || why.startsWith("’s");
+        return { key: "excluded", text: why.startsWith("’s") ? `${out}${why}` : known ? `${out} ${why}` : `${out}: ${why}` };
+      }
+      if (p.blocked) return { key: "blocked", text: "Both look like the same gender" };
+      if (p.match_score < cutOff) return { key: "low", text: "Score too low to be a match" };
+      const taken = [p.a, p.b].find((x) => partner[x]);
+      if (taken) return { key: "other", text: `${taken} is paired with ${partner[taken]}` };
+      return { key: "other", text: "Another set of couples scores higher" };
+    };
   }
 
   // ---- all ratings tables ------------------------------------------------------
@@ -290,56 +336,142 @@
         "It reflects their taste, not a fact, and is unreliable for other groups. * = face too small to rate reliably."
       : "Attractiveness ratings appear once the model is installed (see the handover document).";
 
-    const chosen = new Set(r.prediction.pairs.map((x) => x.pair.join("|")));
-    const excluded = new Set(r.prediction.excluded_people.map((x) => x.label));
-    const dupOf = Object.fromEntries(r.faces.filter((f) => f.features.duplicate_of)
-      .map((f) => [f.label, f.features.duplicate_of]));
-    const status = (p) => chosen.has(`${p.a}|${p.b}`) || chosen.has(`${p.b}|${p.a}`) ? "Predicted"
-      : dupOf[p.a] === p.b || dupOf[p.b] === p.a ? "Same person"
-      : dupOf[p.a] || dupOf[p.b] ? "Repeat of a person (counted once)"
-      : excluded.has(p.a) || excluded.has(p.b) ? "Person not matched"
-        : p.blocked ? "Same apparent gender"
-          : p.match_score < (r.min_match_score ?? 35) ? "Below cut-off" : "Other pair fits better";
+    const status = pairStatus(r);
     table(els.pairsTable,
       ["Pair", "Score", ...r.factors.map((f) => `${f.name}${r.weights[f.key] ? "" : " (off)"}`), "Status"],
-      // pairs that can be matched first (by score), then pairs with someone not matched
-      [...r.pair_scores].sort((x, y) => (excluded.has(x.a) || excluded.has(x.b)) - (excluded.has(y.a) || excluded.has(y.b))
-        || y.match_score - x.match_score).map((p) => {
+      sortedPairs(r, status).map((p) => {
         const st = status(p);
-        return el("tr", { class: st === "Predicted" ? "rt-chosen" : excluded.has(p.a) || excluded.has(p.b) ? "rt-muted" : "" },
+        return el("tr", { class: st.key === "chosen" ? "rt-chosen" : ["excluded", "same"].includes(st.key) ? "rt-muted" : "" },
           el("td", {}, `${p.a} & ${p.b}`),
           el("td", { class: "num strong" }, p.match_score),
           ...r.factors.map((f) => el("td", { class: `num${r.weights[f.key] ? "" : " off"}` }, pct(p.components[f.key]))),
-          el("td", {}, st));
+          el("td", {}, st.text));
       }));
   }
+
+  // Couples first, then pairs that could still be matched (highest score first),
+  // then pairs with someone who can't be matched.
+  function sortedPairs(r, status) {
+    const rank = { chosen: 0, other: 1, low: 1, blocked: 1, excluded: 2, same: 2 };
+    return [...r.pair_scores].sort((x, y) => rank[status(x).key] - rank[status(y).key] || y.match_score - x.match_score);
+  }
+
+  // ---- everyone's ratings, for users ---------------------------------------------
+  function renderPeopleSimple(r) {
+    const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
+    const multi = r.photo_count > 1;
+    const byLabel = Object.fromEntries(r.faces.map((f) => [f.label, f]));
+    table(els.peopleSimple,
+      ["Person", ...(multi ? ["Photo"] : []), "Age", "Looks like", "Attractiveness (1–5)", "Outfit"],
+      r.faces.map((f) => {
+        const age = f.features.age || {};
+        const g = age.gender;
+        const a = f.features.attractiveness;
+        const o = f.features.outfit || {};
+        const same = f.features.duplicate_of;
+        // Children are never rated for attractiveness on this page.
+        const adult = same ? Boolean((byLabel[same].features.age || {}).adult) : Boolean(age.adult);
+        let attr;
+        if (!a) attr = el("td", { class: "muted" }, "not available");
+        else if (!adult) {
+          const reason = ((same ? byLabel[same].features.age : age) || {}).reason || "";
+          const why = reason.startsWith("face too") || reason === "age could not be checked"
+            ? "not rated: age not checked (see Help us check ages)"
+            : reason === "marked as under 18 by you" ? "not rated: under 18" : "not rated: may be under 18";
+          attr = el("td", { class: "muted" }, why);
+        }
+        else {
+          attr = el("td", {}, el("span", { class: "attr" },
+            el("span", { class: "attr-num" }, a.score.toFixed(1)),
+            el("span", { class: "attr-bar", ariaHidden: "true" }, el("span", { style: `width:${((a.score - 1) / 4) * 100}%` })),
+            a.reliable ? "" : el("span", { class: "attr-hint" }, "rough guess: small face")));
+        }
+        return el("tr", { class: same ? "rt-muted" : "" },
+          el("td", {}, el("span", { class: "rt-person" }, el("img", { src: crops[f.label].image, alt: "" }),
+            f.label + (same ? ` (same as ${same})` : ""))),
+          ...(multi ? [el("td", {}, f.photo)] : []),
+          el("td", { class: "num" }, age.years ?? "–"),
+          el("td", {}, g ? (g.apparent === "male" ? "Man" : "Woman") : "–"),
+          attr,
+          el("td", {}, o.visible ? el("span", { class: "rt-colour" },
+            el("span", { class: "swatch", style: `--c:${o.hex}` }), o.name) : "–"));
+      }));
+    els.peoplePanel.hidden = r.face_count === 0;
+  }
+
+  // ---- every other pair, small -----------------------------------------------
+  function renderOtherPairs(r) {
+    const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
+    const status = pairStatus(r);
+    const others = sortedPairs(r, status).filter((p) => status(p).key !== "chosen");
+    els.otherPairs.replaceChildren(...others.map((p) => {
+      const st = status(p);
+      return el("li", { class: `op op-${st.key}` },
+        el("span", { class: "op-faces", ariaHidden: "true" },
+          el("img", { src: crops[p.a].image, alt: "" }), el("img", { src: crops[p.b].image, alt: "" })),
+        el("span", { class: "op-main" },
+          el("span", { class: "op-names" }, `${p.a} & ${p.b}`),
+          el("span", { class: "op-why" }, st.text)),
+        el("span", { class: "op-score" },
+          el("span", { class: "op-num" }, p.match_score),
+          el("span", { class: "op-bar", ariaHidden: "true" }, el("span", { style: `width:${p.match_score}%` }))));
+    }));
+    els.pairsEmpty.hidden = others.length > 0;
+    els.otherPairsLink.textContent = others.length ? `See other pairs (${others.length})` : "See other pairs";
+  }
+
+  // ---- photos: small squares; press one to see it full size --------------------
+  function renderPhotos(r) {
+    const p = r.prediction;
+    const facesIn = (i) => r.faces.filter((f) => (f.photo || 1) === i + 1).length;
+    els.annotatedList.replaceChildren(...r.annotated_images.map((src, i) => {
+      const caption = `${r.photo_count > 1 ? `Photo ${i + 1}` : "Your photo"} · ${facesIn(i)} ${facesIn(i) === 1 ? "face" : "faces"}`;
+      const tile = el("button", { type: "button", class: "photo-tile", ariaLabel: `${caption}. Open full size` },
+        el("img", { src, alt: `${caption}, with detected faces outlined${p.pairs.length ? " and predicted couples highlighted" : ""}` }));
+      tile.addEventListener("click", () => openViewer(src, caption));
+      return el("li", {}, tile, el("span", { class: "photo-cap" }, caption));
+    }));
+    els.photosNote.textContent = p.pairs.length
+      ? "Couples are outlined in pink. Press a photo to see it bigger."
+      : r.face_count ? "Press a photo to see it bigger."
+        : "No faces found. Faces may be too small, turned away, covered or poorly lit.";
+  }
+
+  function openViewer(src, caption) {
+    els.viewerImg.src = src;
+    els.viewerImg.alt = caption;
+    els.viewerCaption.textContent = caption;
+    if (typeof els.viewer.showModal === "function") els.viewer.showModal();
+    else window.open(src, "_blank");
+  }
+  els.viewerClose.addEventListener("click", () => els.viewer.close());
+  els.viewer.addEventListener("click", (e) => { if (e.target === els.viewer) els.viewer.close(); });
 
   // ---- render -------------------------------------------------------------
   function render(r) {
     const n = r.face_count;
     const p = r.prediction;
     els.count.replaceChildren();
+    const people = r.people_count ?? n;
     if (n === 0) els.count.append("No faces found.");
     else {
-      els.count.append(el("strong", {}, `${n} ${n === 1 ? "face" : "faces"}`), " found");
+      els.count.append(el("strong", {}, `${people} ${people === 1 ? "person" : "people"}`), " found");
       if (r.photo_count > 1) els.count.append(` in ${r.photo_count} photos`);
-      if (r.people_count != null && r.people_count < n) {
-        els.count.append(" (", el("strong", {}, `${r.people_count} different people`),
-          ": the same person in more than one photo is counted once)");
-      }
-      if (n >= 2) els.count.append(", ", el("strong", {}, `${r.pair_count} pairs`), " rated");
+      if (people < n) els.count.append(" (the same person in two photos is counted once)");
       els.count.append(".");
     }
 
     // one card per predicted pair
     const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
+    const where = (x) => (r.photo_count > 1 ? ` · photo ${crops[x].photo}` : "");
     const cards = p.pairs.map((x, i) => {
       const [a, b] = x.pair;
       return el("article", { class: "match-card" + (i ? " secondary" : "") },
+        el("p", { class: "match-rank" }, p.pairs.length > 1 ? `Couple ${i + 1} of ${p.pairs.length}` : "Most likely couple"),
         el("div", { class: "match-faces" },
-          el("img", { src: crops[a].image, alt: `Face of ${a}` }),
+          el("figure", {}, el("img", { src: crops[a].image, alt: `Face of ${a}` }), el("figcaption", {}, a + where(a))),
           el("span", { class: "match-heart", ariaHidden: "true" }, "♥"),
-          el("img", { src: crops[b].image, alt: `Face of ${b}` })),
+          el("figure", {}, el("img", { src: crops[b].image, alt: `Face of ${b}` }), el("figcaption", {}, b + where(b)))),
         el("div", { class: "match-text" },
           el("p", { class: "match-names" }, `${a} & ${b}`),
           el("p", { class: "match-score" },
@@ -349,20 +481,22 @@
     });
     if (!cards.length) {
       cards.push(el("article", { class: "match-card none" },
-        el("div", { class: "match-text" }, el("p", { class: "match-names" }, "No pair predicted"))));
+        el("div", { class: "match-text" }, el("p", { class: "match-names" }, "No couple predicted"))));
     }
     els.matchList.replaceChildren(...cards);
-    const notes = [p.message, "Every rating is listed under “All ratings”."];
-    if (p.pairs.length) notes.push("This is an experimental prediction, not proof that anyone is a couple.");
-    els.matchNote.textContent = notes.join(" ");
+    els.matchNote.textContent = p.pairs.length
+      ? "This is a guess for fun, not proof that anyone is a couple."
+      : p.message;
 
-    // photos
-    els.annotatedList.replaceChildren(...r.annotated_images.map((src, i) => el("figure", { class: "annotated" },
-      el("img", { src, alt: `Photo ${i + 1} with detected faces outlined${p.pairs.length ? "; predicted pairs highlighted" : ""}.` }),
-      el("figcaption", {}, (r.photo_count > 1 ? `Photo ${i + 1}. ` : "") + (p.pairs.length
-        ? "Predicted pairs are highlighted in pink; a line joins a pair in the same photo."
-        : n ? "Boxes show where faces were found. People are labelled from left to right."
-          : "No faces found. Faces may be too small, turned away, covered or poorly lit.")))));
+    if (r.consent && r.consent.saved) {
+      els.consentThanks.textContent = `Thank you for helping. Your photos were saved for training with reference ${r.consent.reference}. ` +
+        "To have them deleted, send this reference to the project team.";
+      els.consentThanks.hidden = false;
+    }
+    renderPhotos(r);
+    renderOtherPairs(r);
+    renderPeopleSimple(r);
+    els.otherPairsLink.hidden = n < 2;
 
     // gallery: every person's result, so nobody is left unexplained
     const status = Object.fromEntries((p.people_status || []).map((s) => [s.label, s]));
@@ -380,13 +514,138 @@
       weights = { ...r.weights };
     }
     renderWeights();
-    els.weightsPanel.hidden = n < 2;
-    els.ratingsPanel.hidden = n === 0;
     if (n) renderRatings(r);
+    els.devResults.hidden = n === 0;
+    els.devEmpty.hidden = n > 0;
     renderAgeCheck(r);
     els.results.hidden = false;
-    els.results.focus({ preventScroll: true });
-    els.results.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (currentView() === "main") {
+      els.results.focus({ preventScroll: true });
+      els.results.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }
+  }
+
+  // ---- pages: #/ main, #/pairs other pairs, #/developer background details ----
+  function currentView() {
+    const h = location.hash.replace(/^#\/?/, "");
+    return h === "pairs" ? "pairs" : h === "developer" ? "dev" : "main";
+  }
+
+  function route() {
+    let view = currentView();
+    if (view === "pairs" && !lastResult) { location.hash = "#/"; return; }
+    els.viewMain.hidden = view !== "main";
+    els.viewPairs.hidden = view !== "pairs";
+    els.viewDev.hidden = view !== "dev";
+    els.devBadge.hidden = view !== "dev";
+    if (view === "dev") loadEvaluation();
+    const target = view === "pairs" ? els.viewPairs : view === "dev" ? els.viewDev : null;
+    if (target) { window.scrollTo({ top: 0 }); target.focus({ preventScroll: true }); }
+    else if (lastResult) els.results.scrollIntoView();
+  }
+  window.addEventListener("hashchange", route);
+  route();
+
+  function renderModels() {
+    if (!health) return;
+    const yes = (v) => (v ? "installed" : "not installed");
+    els.modelsNote.textContent = `Version ${health.version} · OpenCV ${health.opencv_version} · ` +
+      `face finder: ${health.detector_ready ? "ready" : "not ready"} · age and gender: ${yes(health.age_model)} · ` +
+      `attractiveness: ${yes(health.attractiveness_model)} · same person: ${yes(health.same_person_model)} · ` +
+      `up to ${health.limits?.max_photos ?? "?"} photos · photos shared for training: ` +
+      `${health.consent_collection ? `${health.consented_uploads} (in data/consented)` : "collection switched off"}.`;
+  }
+
+  function loadEvaluation() {
+    fetch("/api/evaluation")
+      .then((r) => r.json())
+      .then((d) => {
+        els.evaluationReport.hidden = true;
+        els.evaluationView.hidden = true;
+        if (d.available && d.results) {
+          els.evaluationNote.textContent = `From scripts/evaluate_attractiveness.py, last run ${d.results.generated}.`;
+          renderEvaluation(d.results);
+          els.evaluationView.hidden = false;
+        } else if (d.available) {
+          els.evaluationNote.textContent = `Last run ${d.updated}. Run the evaluation again to see these results laid out as tables.`;
+          els.evaluationReport.textContent = d.report_markdown;
+          els.evaluationReport.hidden = false;
+        } else {
+          els.evaluationNote.textContent = "Not run yet. Download the SCUT-FBP5500 dataset, then run: " + d.how_to_run;
+        }
+      })
+      .catch(() => { els.evaluationNote.textContent = "Couldn't load the evaluation."; });
+  }
+
+  // ---- evaluation results, laid out for reading -------------------------------
+  function renderEvaluation(res) {
+    const o = res.overall;
+    const f3 = (v) => (v === null || v === undefined || Number.isNaN(v) ? "–" : v.toFixed(3));
+    const f2 = (v) => (v === null || v === undefined || Number.isNaN(v) ? "–" : v.toFixed(2));
+    const p1 = (v) => `${(v * 100).toFixed(1)}%`;
+    const tile = (value, name, help) => el("div", { class: "eval-tile" },
+      el("span", { class: "eval-num" }, value), el("span", { class: "eval-name" }, name), el("span", { class: "eval-help" }, help));
+    const word = (v) => (v < 0.5 ? "poor" : v < 0.75 ? "moderate" : v < 0.9 ? "good" : "excellent");
+
+    const parts = [
+      el("p", { class: "eval-lead" },
+        `The model’s score for each of ${res.faces_rated.toLocaleString()} test faces was compared with the average rating `,
+        "given by the dataset’s 60 raters. The question is how closely it reproduces ", el("b", {}, "their"), " ratings."),
+      el("h4", {}, "How close the model is to the raters’ average"),
+      el("div", { class: "eval-tiles" },
+        tile(f3(o.mae), "Mean absolute error", "Average distance on the 1–5 scale. Lower is better."),
+        tile(f3(o.pearson), "Pearson correlation", "Do its scores rise and fall with people’s? 1 = perfectly."),
+        tile(f3(o.spearman), "Spearman correlation", "Does it rank faces in the same order? 1 = perfectly."),
+        tile(f3(o.quadratic_kappa), "Quadratic weighted kappa", "Agreement on whole levels 1–5, beyond chance."),
+        tile(p1(o.within_one_accuracy), "Within one level", "Share of faces no more than one level off."),
+        tile(p1(o.exact_accuracy), "Exact level", "Share of faces on exactly the right level.")),
+      el("h4", {}, "Results for each group"),
+      el("div", { class: "table-scroll" }, (() => {
+        const t = el("table", { class: "rt eval-table" });
+        table(t, ["Group", "Faces", "MAE", "RMSE", "Pearson", "Spearman", "QWK", "Within one", "Exact", "Macro F1"],
+          [{ group: "All faces", ...o }, ...res.by_group].map((g, i) => el("tr", { class: i === 0 ? "eval-all" : "" },
+            el("td", {}, g.group), el("td", { class: "num" }, g.n.toLocaleString()),
+            el("td", { class: "num" }, f3(g.mae)), el("td", { class: "num" }, f3(g.rmse)),
+            el("td", { class: "num" }, f3(g.pearson)), el("td", { class: "num" }, f3(g.spearman)),
+            el("td", { class: "num" }, f3(g.quadratic_kappa)), el("td", { class: "num" }, p1(g.within_one_accuracy)),
+            el("td", { class: "num" }, p1(g.exact_accuracy)), el("td", { class: "num" }, f3(g.macro_f1)))));
+        return t;
+      })()),
+      el("p", { class: "eval-help" }, "Differences between groups show where the model is less reliable."),
+      el("h4", {}, "Confusion matrix: raters’ level (rows) against the model’s level (columns)"),
+      (() => {
+        const t = el("table", { class: "cm" });
+        const levels = res.levels;
+        const head = el("tr", {}, el("th", {}, ""), ...levels.map((l) => el("th", { scope: "col" }, `Model ${l}`)));
+        const rows = o.confusion_matrix.map((row, i) => {
+          const total = row.reduce((a, b) => a + b, 0) || 1;
+          return el("tr", {}, el("th", { scope: "row" }, `Raters ${levels[i]}`),
+            ...row.map((v, j) => {
+              const a = 0.08 + 0.8 * v / total;
+              return el("td", { class: `${i === j ? "diag" : ""}${a > 0.5 ? " strong" : ""}`, style: `--a:${a.toFixed(2)}` }, v);
+            }));
+        });
+        t.append(el("thead", {}, head), el("tbody", {}, ...rows));
+        return el("div", { class: "table-scroll cm-wrap" }, t);
+      })(),
+      el("p", { class: "eval-help" }, "The outlined diagonal is where the model and the raters agree. Darker = more faces."),
+    ];
+    if (res.rater_agreement) {
+      const a = res.rater_agreement;
+      parts.push(
+        el("h4", {}, `How much the ${a.raters} raters agree with each other`),
+        el("div", { class: "eval-tiles" },
+          tile(f2(a.icc_2_1), `One rater vs another · ${word(a.icc_2_1)}`, "ICC(2,1): how well one person’s ratings match another’s."),
+          tile(f2(a.icc_2_k), `Average of all raters · ${word(a.icc_2_k)}`, "ICC(2,k): how reliable the average rating is. This is what the model learned."),
+          tile(f2(a.alpha), "Krippendorff’s alpha", "Agreement on the ordered levels, allowing for chance.")),
+        el("p", { class: "eval-lead" }, a.icc_2_1 < 0.75 && a.icc_2_k >= 0.9
+          ? "Individual people disagree a lot about attractiveness, but their average is very stable. The model reproduces that average; it can’t match every individual’s taste."
+          : "Compare these with the model’s results above."));
+    }
+    parts.push(el("p", { class: "eval-help" },
+      `A face was detected in ${res.faces_detected.toLocaleString()} of ${res.faces_total.toLocaleString()} images; for the rest the whole picture was used.` +
+      (res.skipped ? ` ${res.skipped} faces could not be rated.` : "")));
+    els.evaluationView.replaceChildren(...parts);
   }
 
   // ---- downloads ----------------------------------------------------------
@@ -402,6 +661,7 @@
 
   // ---- start again --------------------------------------------------------
   els.again.addEventListener("click", () => {
+    if (location.hash && location.hash !== "#/") location.hash = "#/";
     files = [];
     answers = null;
     lastResult = null;
@@ -413,10 +673,12 @@
     els.dropEmpty.hidden = false;
     els.fileName.hidden = true;
     els.analyse.disabled = true;
-    els.analyse.textContent = "Analyse Photo";
     els.change.hidden = true;
     els.results.hidden = true;
     els.annotatedList.replaceChildren();
+    els.otherPairs.replaceChildren();
+    els.consentThanks.hidden = true;
+    els.consent.checked = false;
     showError("");
     setStatus("");
     window.scrollTo({ top: 0 });

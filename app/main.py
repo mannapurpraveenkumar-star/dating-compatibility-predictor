@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from app import __version__, config, debug_log
+from app import __version__, config, consent_store, debug_log
 from app.faces.face_detector import get_detector
 from app.faces.same_person import recognizer
 from app.features.age import adience_model, insightface_model
@@ -79,6 +79,8 @@ def health():
         "expression_model": ferplus_model.available,
         "attractiveness_model": attractiveness_model.available,
         "same_person_model": recognizer.available,
+        "consent_collection": config.CONSENT_COLLECTION_ENABLED,
+        "consented_uploads": consent_store.count(),
         "detector_error": detector_error,
         "limits": {
             "max_upload_mb": config.MAX_UPLOAD_BYTES // (1024 * 1024),
@@ -158,6 +160,24 @@ def _process_one_at_a_time(*args):
             release_memory()
 
 
+@app.get("/api/evaluation")
+def evaluation_report():
+    """For the developer page: the latest attractiveness evaluation, if it has been run
+    (scripts/evaluate_attractiveness.py writes reports/attractiveness_evaluation/report.md)."""
+    path = config.EVALUATION_REPORT_PATH
+    if not path.is_file():
+        return {"available": False, "report_markdown": None,
+                "how_to_run": "scripts/evaluate_attractiveness.py --images <Images> --labels <test.txt> --ratings <All_Ratings.xlsx>"}
+    results = None
+    if config.EVALUATION_RESULTS_PATH.is_file():
+        try:
+            results = json.loads(config.EVALUATION_RESULTS_PATH.read_text(encoding="utf-8"))
+        except ValueError:
+            results = None
+    return {"available": True, "report_markdown": path.read_text(encoding="utf-8"), "results": results,
+            "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))}
+
+
 @app.get("/api/factors")
 def factors():
     """The pair factors and their default weights (for the website's sliders)."""
@@ -183,6 +203,7 @@ async def analyse_photo(request: Request):
 
     uploads = [u for u in form.getlist("photo") if not isinstance(u, str) and hasattr(u, "read")]
     adults, children, weights_raw = form.get("adults"), form.get("children"), form.get("weights")
+    consent_given = form.get("consent") == "yes"
     age_answers = parse_age_answers(adults if isinstance(adults, str) else None,
                                     children if isinstance(children, str) else None)
     weights = parse_weights_field(weights_raw if isinstance(weights_raw, str) else None)
@@ -200,6 +221,9 @@ async def analyse_photo(request: Request):
 
     try:
         result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights)
+        # Photos are kept only when the user ticked the consent box.
+        result["consent"] = (await run_in_threadpool(consent_store.save, datas, result)
+                             if consent_given else {"saved": False, "reference": None})
     except VisionError as exc:
         log.info("Rejected upload: %s (%d photos)", exc.code, len(datas))
         raise _error(exc.status_code, exc.code, exc.message)
