@@ -78,6 +78,20 @@ p { margin: 0 0 1rem; }
 /* chosen photos: small squares */
 .preview-strip { display: flex; flex-wrap: wrap; gap: 10px; width: 100%; padding: 16px; justify-content: center; align-content: center; }
 .preview-strip img.thumb { width: 104px; height: 104px; object-fit: cover; border-radius: 10px; border: 2px solid var(--panel); box-shadow: 0 1px 3px rgba(43, 22, 49, .25); }
+.thumb-wrap { position: relative; display: inline-block; }
+.thumb-wrap .remove {
+  position: absolute; top: -8px; right: -8px; width: 30px; height: 30px; border-radius: 50%;
+  border: 2px solid var(--panel); background: var(--ink, #2b1631); color: #fff; cursor: pointer;
+  font: 700 18px/1 var(--body); display: grid; place-items: center; padding: 0;
+  box-shadow: 0 1px 3px rgba(43, 22, 49, .35);
+}
+.thumb-wrap .remove:hover { background: var(--rose); }
+.thumb-wrap .remove:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.thumb-add {
+  width: 104px; height: 104px; border-radius: 10px; border: 2px dashed #d2bcc6; color: var(--rose);
+  display: grid; place-content: center; justify-items: center; font: 600 2rem/1 var(--body); gap: 6px;
+}
+.thumb-add small { font-size: .78rem; color: var(--ink-soft); font-weight: 600; }
 .file-name { font-size: .92rem; color: var(--ink-soft); margin: 10px 2px 0; overflow-wrap: anywhere; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }

@@ -42,6 +42,7 @@
       if (k === "class") node.className = v;
       else if (k === "style") node.setAttribute("style", v);
       else if (k === "dataset") Object.assign(node.dataset, v);
+      else if (k.includes("-")) node.setAttribute(k, v);       // aria-label, aria-hidden ...
       else node[k] = v;
     }
     for (const c of children) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
@@ -93,50 +94,75 @@
     .catch(() => { /* sliders stay empty; the server's defaults apply */ });
 
   // ---- choosing photos ----------------------------------------------------
-  function chooseFiles(list) {
+  // Photos are ADDED to the selection (by dropping or choosing, one or many at a time),
+  // up to maxPhotos. Each one can be removed on its own, or all at once.
+  const sameFile = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+
+  function addFiles(list) {
     showError("");
-    const picked = Array.from(list || []);
-    if (!picked.length) return;
-    if (picked.length > maxPhotos) {
-      showError(`Choose at most ${maxPhotos} photos at once.`);
-      return;
+    const problems = [];
+    let added = 0;
+    for (const f of Array.from(list || [])) {
+      if (!ACCEPTED.includes(f.type)) { problems.push(`“${f.name}” isn't a JPEG, PNG or WebP image`); continue; }
+      if (f.size > maxBytes) { problems.push(`“${f.name}” is ${formatBytes(f.size)} (limit ${formatBytes(maxBytes)})`); continue; }
+      if (files.some((g) => sameFile(f, g))) continue;            // already chosen
+      if (files.length >= maxPhotos) { problems.push(`only ${maxPhotos} photos can be used at once, so “${f.name}” was left out`); continue; }
+      files.push(f);
+      previewUrls.push(URL.createObjectURL(f));
+      added++;
     }
-    for (const f of picked) {
-      if (!ACCEPTED.includes(f.type)) {
-        showError(`“${f.name}” isn't a JPEG, PNG or WebP image. Choose photos in one of those formats.`);
-        return;
-      }
-      if (f.size > maxBytes) {
-        showError(`“${f.name}” is ${formatBytes(f.size)}. The limit is ${formatBytes(maxBytes)} per photo.`);
-        return;
-      }
-    }
-    files = picked;
-    answers = null;
-    previewUrls.forEach((u) => URL.revokeObjectURL(u));
-    previewUrls = files.map((f) => URL.createObjectURL(f));
-    els.strip.replaceChildren(...previewUrls.map((u, i) =>
-      el("img", { src: u, alt: `Preview of photo ${i + 1}`, class: "thumb" })));
-    els.strip.hidden = false;
-    els.dropEmpty.hidden = true;
-    els.fileName.textContent = files.length === 1
-      ? `${files[0].name} (${formatBytes(files[0].size)})`
-      : `${files.length} photos: faces from all of them form one group`;
-    els.fileName.hidden = false;
-    els.analyse.disabled = false;
-    els.change.hidden = false;
-    setStatus("Ready. Press Find couples.");
+    if (problems.length) showError(`Not added: ${problems.join("; ")}.`);
+    if (added || !files.length) selectionChanged();
   }
 
-  els.input.addEventListener("change", () => chooseFiles(els.input.files));
-  els.change.addEventListener("click", () => els.input.click());
+  function removeFile(i) {
+    URL.revokeObjectURL(previewUrls[i]);
+    files.splice(i, 1);
+    previewUrls.splice(i, 1);
+    showError("");
+    selectionChanged();
+  }
+
+  function clearFiles() {
+    previewUrls.forEach((u) => URL.revokeObjectURL(u));
+    files = [];
+    previewUrls = [];
+    selectionChanged();
+  }
+
+  function selectionChanged() {
+    answers = null;                       // age answers belong to the old set of faces
+    els.input.value = "";                 // so the same photo can be chosen again after removing it
+    const n = files.length;
+    const tiles = files.map((f, i) => {
+      const remove = el("button", { type: "button", class: "remove", "aria-label": `Remove photo ${i + 1} (${f.name})`, title: "Remove this photo" }, "×");
+      remove.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); removeFile(i); });
+      return el("span", { class: "thumb-wrap" },
+        el("img", { src: previewUrls[i], alt: `Photo ${i + 1}: ${f.name}`, class: "thumb" }), remove);
+    });
+    if (n && n < maxPhotos) tiles.push(el("span", { class: "thumb-add", "aria-hidden": "true" }, "+", el("small", {}, "Add photo")));
+    els.strip.replaceChildren(...tiles);
+    els.strip.hidden = !n;
+    els.dropEmpty.hidden = !!n;
+    els.fileName.textContent = n === 0 ? ""
+      : `${n} of ${maxPhotos} photos chosen` + (n > 1 ? ": faces from all of them form one group." : ".")
+        + (n < maxPhotos ? " Drop or choose more to add them." : "");
+    els.fileName.hidden = !n;
+    els.analyse.disabled = !n;
+    els.change.hidden = !n;
+    els.change.textContent = n > 1 ? "Remove all photos" : "Remove photo";
+    setStatus(n ? "Ready. Press Find couples." : "");
+  }
+
+  els.input.addEventListener("change", () => addFiles(els.input.files));
+  els.change.addEventListener("click", clearFiles);
 
   ["dragenter", "dragover"].forEach((t) =>
     els.drop.addEventListener(t, (e) => { e.preventDefault(); els.drop.classList.add("dragging"); }));
   ["dragleave", "drop"].forEach((t) =>
     els.drop.addEventListener(t, (e) => { e.preventDefault(); els.drop.classList.remove("dragging"); }));
   els.drop.addEventListener("drop", (e) => {
-    if (e.dataTransfer && e.dataTransfer.files.length) chooseFiles(e.dataTransfer.files);
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
   });
   // Stop the browser opening a photo dropped just outside the zone.
   window.addEventListener("dragover", (e) => e.preventDefault());
@@ -662,18 +688,9 @@
   // ---- start again --------------------------------------------------------
   els.again.addEventListener("click", () => {
     if (location.hash && location.hash !== "#/") location.hash = "#/";
-    files = [];
-    answers = null;
     lastResult = null;
     els.form.reset();
-    previewUrls.forEach((u) => URL.revokeObjectURL(u));
-    previewUrls = [];
-    els.strip.replaceChildren();
-    els.strip.hidden = true;
-    els.dropEmpty.hidden = false;
-    els.fileName.hidden = true;
-    els.analyse.disabled = true;
-    els.change.hidden = true;
+    clearFiles();
     els.results.hidden = true;
     els.annotatedList.replaceChildren();
     els.otherPairs.replaceChildren();
