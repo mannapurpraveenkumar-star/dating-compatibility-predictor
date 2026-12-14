@@ -14,6 +14,11 @@
    is used instead: best pair first, then the best pair among those left, etc.
 4. Give every person a status: paired, not paired (and why), excluded (and why).
 
+TARGETED MODE: the user can pick one or more people ("find a match for Person
+C"). Then only pairs that include a chosen person are considered, the same joint
+choice picks the best partner for each of them (nobody used twice), and each
+chosen person also gets their top options, best first.
+
 Match levels: Strong 75+, Good 60-74, Possible 50-59, Weak 35-49.
 """
 
@@ -38,7 +43,7 @@ def _pair_entry(p: dict) -> dict:
 
 
 def people_status(people: dict[str, dict], excluded: list[dict], pairs: list[dict],
-                  scored_pairs: list[dict]) -> list[dict]:
+                  scored_pairs: list[dict], targets: list[str] | None = None) -> list[dict]:
     """One line per detected person: paired, excluded (and why), or not paired (and why)."""
     reasons = {e["label"]: e["reason"] for e in excluded}
     partner = {}
@@ -54,6 +59,9 @@ def people_status(people: dict[str, dict], excluded: list[dict], pairs: list[dic
             keep = people[label]["duplicate_of"]
             out.append({"label": label, "status": "duplicate",
                         "detail": f"Same person as {keep}, so counted once"})
+        elif targets and label not in targets and label not in reasons:
+            out.append({"label": label, "status": "not_selected",
+                        "detail": "Not selected: only matches for the chosen people are shown"})
         elif label in reasons:
             age = people[label].get("age") or {}
             extra = ""
@@ -122,20 +130,50 @@ def best_matching(candidates: list[dict]) -> list[dict]:
     return [edges.get((i, j)) or edges.get((j, i)) for i, j in picked]
 
 
-def predict(scored_pairs: list[dict], people: dict[str, dict], n_faces: int) -> dict:
-    """Choose likely pairs jointly, never using a person twice."""
+def clean_targets(targets: list[str] | None, people: dict[str, dict]) -> list[str]:
+    """Known labels only, in order, with a repeat of someone replaced by the person kept."""
+    out = []
+    for label in targets or []:
+        if label in people:
+            label = people[label].get("duplicate_of") or label
+            if label not in out:
+                out.append(label)
+    return out
+
+
+TOP_OPTIONS = 5
+
+
+def predict(scored_pairs: list[dict], people: dict[str, dict], n_faces: int,
+            targets: list[str] | None = None) -> dict:
+    """Choose likely pairs jointly, never using a person twice.
+
+    With ``targets``, only pairs that include at least one chosen person count.
+    """
+    targets = clean_targets(targets, people)
     excluded = [{"label": label, "reason": exclusion_reason(p)} for label, p in people.items() if not is_eligible(p)]
     out_labels = {e["label"] for e in excluded}
     ranked = sorted((p for p in scored_pairs if p["a"] not in out_labels and p["b"] not in out_labels
                      and not p.get("blocked")),
                     key=lambda p: (-p["match_score"], p["a"], p["b"]))
+    pool = [p for p in ranked if not targets or p["a"] in targets or p["b"] in targets]
 
-    chosen = best_matching([p for p in ranked if p["match_score"] >= MIN_MATCH_SCORE])
+    chosen = best_matching([p for p in pool if p["match_score"] >= MIN_MATCH_SCORE])
     pairs = [_pair_entry(p) for p in sorted(chosen, key=lambda p: -p["match_score"])]
 
     result = {"pairs": pairs, "pair": None, "match_score": None, "level": None, "reasons": [],
               "excluded_people": excluded, "pairs_compared": len(scored_pairs),
-              "people_status": people_status(people, excluded, pairs, scored_pairs)}
+              "people_status": people_status(people, excluded, pairs, scored_pairs, targets),
+              "targets": targets}
+    if targets:
+        reasons = {e["label"]: e["reason"] for e in excluded}
+        result["target_options"] = [{
+            "label": t,
+            "excluded_reason": reasons.get(t),
+            "options": [{"partner": p["b"] if p["a"] == t else p["a"], "match_score": p["match_score"],
+                         "level": match_level(p["match_score"]), "below_cut_off": p["match_score"] < MIN_MATCH_SCORE}
+                        for p in ranked if t in (p["a"], p["b"])][:TOP_OPTIONS],
+        } for t in targets]
     if pairs:
         result.update({k: pairs[0][k] for k in ("pair", "match_score", "level", "reasons")})
 
@@ -158,8 +196,16 @@ def predict(scored_pairs: list[dict], people: dict[str, dict], n_faces: int) -> 
         if unreadable:
             result["message"] += " Some faces were too small to check: mark them under “Check ages”."
             result["needs_age_check"] = True
+    elif targets and all(t in out_labels for t in targets):
+        result["message"] = ("The chosen people can't be matched: "
+                             + "; ".join(f"{t} ({next(e['reason'] for e in excluded if e['label'] == t)})" for t in targets) + ".")
+    elif targets and not pairs:
+        result["message"] = f"No likely match found for {', '.join(targets)}."
     elif not pairs:
         result["message"] = "No likely pair found in this photo."
+    elif targets:
+        names = [f"{p['pair'][0]} & {p['pair'][1]}" for p in pairs]
+        result["message"] = f"Best match for {', '.join(targets)}: {', '.join(names)}."
     else:
         names = [f"{p['pair'][0]} & {p['pair'][1]}" for p in pairs]
         result["message"] = (f"{names[0]} are the most likely pair." if len(pairs) == 1

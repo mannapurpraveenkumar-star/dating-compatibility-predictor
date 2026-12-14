@@ -193,3 +193,24 @@ def test_bad_second_photo_is_named():
              ("photo", ("b.jpg", b"not an image" * 20, "image/jpeg"))]
     r = client.post("/api/analyse", files=files)
     assert r.status_code == 415 and r.json()["detail"]["message"].startswith("Photo 2:")
+
+
+def test_targets_field_and_combined_picture_for_several_photos():
+    from tests.conftest import load
+    files = [("photo", ("a.jpg", load("group_four.jpg"), "image/jpeg")),
+             ("photo", ("b.jpg", load("single_face.jpg"), "image/jpeg"))]
+    body = client.post("/api/analyse", files=files, data={"targets": "Person B, not-a-label"}).json()
+    assert body["prediction"]["targets"] == ["Person B"]
+    assert "couples_image" in body          # None here (no couple: same gender), a picture when couples exist
+
+
+def test_couples_montage_joins_a_couple_across_photos():
+    import numpy as np
+    from app.faces.face import Face
+    from app.images.drawing import couples_montage
+    a = Face(0, "Person A", "A", 40, 60, 60, 60, 0.9, photo=0)
+    b = Face(1, "Person B", "B", 50, 70, 60, 60, 0.9, photo=1)
+    imgs = [np.full((200, 160, 3), 120, np.uint8), np.full((240, 200, 3), 120, np.uint8)]
+    out = couples_montage(imgs, [a, b], [{"pair": ["Person A", "Person B"], "match_score": 81}])
+    assert out.shape[0] > 520                # a band above the photos holds the bracket
+    assert (out[:out.shape[0] - 520] != 250).any()   # something (the bracket) was drawn in it

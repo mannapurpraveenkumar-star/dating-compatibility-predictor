@@ -65,14 +65,15 @@ LIMITATIONS = [
 # Full analysis
 # ---------------------------------------------------------------------------
 def analyse(decoded: DecodedImage, detection: Detection, age_answers: dict[str, str] | None = None,
-            weights: dict | None = None) -> dict:
+            weights: dict | None = None, targets: list[str] | None = None) -> dict:
     """Analyse one photo. See analyse_photos for the details."""
-    return analyse_photos([(decoded, detection)], age_answers, weights)
+    return analyse_photos([(decoded, detection)], age_answers, weights, targets)
 
 
 def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
                    age_answers: dict[str, str] | None = None,
-                   weights: dict | None = None) -> dict:
+                   weights: dict | None = None,
+                   targets: list[str] | None = None) -> dict:
     """Build the structured, JSON-serialisable analysis result for one or more photos.
 
     * Faces from all photos form ONE group, labelled Person A, B, ... photo by photo.
@@ -80,6 +81,7 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
       photos have no shared geometry, so proximity factors are skipped for them.
     * ``age_answers`` maps a label to "adult" or "child", as confirmed by the user.
     * ``weights`` maps factor keys to 0-100 (missing keys use the defaults).
+    * ``targets`` (optional) lists the people to find matches for, e.g. ["Person C"].
     """
     age_answers = age_answers or {}
     weights = parse_weights(weights)
@@ -154,7 +156,7 @@ def analyse_photos(photos: list[tuple[DecodedImage, Detection]],
     assert len(scored) == pair_count(n)
 
     # Step 6: choose the couples
-    prediction = predict(scored, people, n)
+    prediction = predict(scored, people, n, targets)
 
     return {
         "app_version": __version__,

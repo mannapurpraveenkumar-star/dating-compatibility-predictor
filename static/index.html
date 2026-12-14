@@ -87,13 +87,33 @@
         <p class="consent-thanks" id="consent-thanks" hidden></p>
 
         <div class="block" id="photos-block">
+          <figure class="couples-figure" id="couples-figure" hidden>
+            <button type="button" class="couples-open" id="couples-open" aria-label="All photos together, with each couple joined by a line. Open full size">
+              <img id="couples-img" alt="All photos side by side, with a line joining each predicted couple">
+            </button>
+            <figcaption>All photos together: each couple is joined by a line, even across photos.</figcaption>
+          </figure>
           <ul class="photo-grid" id="annotated-list"></ul>
           <p class="block-note small-note" id="photos-note"></p>
+        </div>
+
+        <div class="block panel" id="focus-panel" hidden>
+          <h3>Find a match for someone</h3>
+          <p class="block-note">
+            Choose one or more people, then press <strong>Find their matches</strong>. Only pairs that include
+            them are considered, and you'll see each person's best options.
+          </p>
+          <ul class="focus-list" id="focus-list"></ul>
+          <div class="actions">
+            <button type="button" class="btn primary" id="focus-go" disabled>Find their matches</button>
+            <button type="button" class="btn ghost" id="focus-clear" hidden>Show everyone's matches</button>
+          </div>
         </div>
 
         <div class="block" id="couples-block">
           <div class="match-list" id="match-list"></div>
           <p class="match-note" id="match-note"></p>
+          <div class="target-options" id="target-options" hidden></div>
           <div class="actions">
             <a class="btn primary" href="#/pairs" id="other-pairs-link">See other pairs</a>
             <button type="button" class="btn ghost" id="again-btn">Try other photos</button>

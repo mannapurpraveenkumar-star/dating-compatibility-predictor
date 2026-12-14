@@ -22,6 +22,9 @@
     ratingsPanel: $("ratings-panel"), peopleTable: $("people-table"), pairsTable: $("pairs-table"), attrNote: $("attr-note"),
     ageCheck: $("age-check"), ageList: $("age-list"), findPairs: $("find-pairs"),
     dlHtml: $("download-html"), dlMd: $("download-md"), again: $("again-btn"),
+    couplesFigure: $("couples-figure"), couplesImg: $("couples-img"), couplesOpen: $("couples-open"),
+    focusPanel: $("focus-panel"), focusList: $("focus-list"), focusGo: $("focus-go"), focusClear: $("focus-clear"),
+    targetOptions: $("target-options"), resultsTitle: $("results-title"),
   };
 
   const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
@@ -33,6 +36,7 @@
   let factors = [];          // [{key, name, group, default_weight, description}]
   let weights = null;        // {key: 0-100}; null until the factor list has loaded
   let answers = null;        // the user's "Check ages" answers, kept for recalculations
+  let targets = [];          // people to find matches for ("Find a match for someone"); empty = everyone
   let askedToKeep = false;   // consent is sent with the first analysis only, never with recalculations
 
   // ---- helpers -------------------------------------------------------------
@@ -132,6 +136,7 @@
 
   function selectionChanged() {
     answers = null;                       // age answers belong to the old set of faces
+    targets = [];                         // so do the chosen people
     els.input.value = "";                 // so the same photo can be chosen again after removing it
     const n = files.length;
     const tiles = files.map((f, i) => {
@@ -172,6 +177,7 @@
   els.form.addEventListener("submit", (e) => {
     e.preventDefault();
     answers = null;
+    targets = [];
     askedToKeep = els.consent.checked;
     run("Looking at everyone in the photos…");
   });
@@ -179,7 +185,7 @@
   async function run(message) {
     if (!files.length) return;
     showError("");
-    for (const b of [els.analyse, els.change, els.findPairs, els.recalc]) b.disabled = true;
+    for (const b of [els.analyse, els.change, els.findPairs, els.recalc, els.focusGo, els.focusClear]) b.disabled = true;
     setStatus(message, true);
 
     const body = new FormData();
@@ -189,6 +195,7 @@
       body.append("children", answers.children.join(","));
     }
     if (weights) body.append("weights", JSON.stringify(weights));
+    if (targets.length) body.append("targets", targets.join(","));
     if (askedToKeep) body.append("consent", "yes");
     askedToKeep = false;
     try {
@@ -208,7 +215,8 @@
       setStatus("");
     } finally {
       els.analyse.disabled = !files.length;
-      for (const b of [els.change, els.findPairs, els.recalc]) b.disabled = false;
+      for (const b of [els.change, els.findPairs, els.recalc, els.focusClear]) b.disabled = false;
+      updateFocusButton();
     }
   }
 
@@ -429,7 +437,9 @@
   function renderOtherPairs(r) {
     const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
     const status = pairStatus(r);
-    const others = sortedPairs(r, status).filter((p) => status(p).key !== "chosen");
+    const focus = (r.prediction.targets || []);
+    const others = sortedPairs(r, status).filter((p) => status(p).key !== "chosen"
+      && (!focus.length || focus.includes(p.a) || focus.includes(p.b)));
     els.otherPairs.replaceChildren(...others.map((p) => {
       const st = status(p);
       return el("li", { class: `op op-${st.key}` },
@@ -449,6 +459,8 @@
   // ---- photos: small squares; press one to see it full size --------------------
   function renderPhotos(r) {
     const p = r.prediction;
+    els.couplesFigure.hidden = !r.couples_image;
+    if (r.couples_image) els.couplesImg.src = r.couples_image;
     const facesIn = (i) => r.faces.filter((f) => (f.photo || 1) === i + 1).length;
     els.annotatedList.replaceChildren(...r.annotated_images.map((src, i) => {
       const caption = `${r.photo_count > 1 ? `Photo ${i + 1}` : "Your photo"} · ${facesIn(i)} ${facesIn(i) === 1 ? "face" : "faces"}`;
@@ -470,6 +482,7 @@
     if (typeof els.viewer.showModal === "function") els.viewer.showModal();
     else window.open(src, "_blank");
   }
+  els.couplesOpen.addEventListener("click", () => openViewer(els.couplesImg.src, "All photos together"));
   els.viewerClose.addEventListener("click", () => els.viewer.close());
   els.viewer.addEventListener("click", (e) => { if (e.target === els.viewer) els.viewer.close(); });
 
@@ -493,7 +506,7 @@
     const cards = p.pairs.map((x, i) => {
       const [a, b] = x.pair;
       return el("article", { class: "match-card" + (i ? " secondary" : "") },
-        el("p", { class: "match-rank" }, p.pairs.length > 1 ? `Couple ${i + 1} of ${p.pairs.length}` : "Most likely couple"),
+        el("p", { class: "match-rank" }, focusTitle(p, x, i)),
         el("div", { class: "match-faces" },
           el("figure", {}, el("img", { src: crops[a].image, alt: `Face of ${a}` }), el("figcaption", {}, a + where(a))),
           el("span", { class: "match-heart", ariaHidden: "true" }, "♥"),
@@ -519,6 +532,9 @@
         "To have them deleted, send this reference to the project team.";
       els.consentThanks.hidden = false;
     }
+    els.resultsTitle.textContent = (p.targets || []).length ? `Best match for ${p.targets.join(", ")}` : "Your match";
+    renderTargetOptions(r);
+    renderFocus(r);
     renderPhotos(r);
     renderOtherPairs(r);
     renderPeopleSimple(r);
@@ -549,6 +565,67 @@
       els.results.focus({ preventScroll: true });
       els.results.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     }
+  }
+
+  // ---- find a match for someone --------------------------------------------------
+  function focusTitle(p, x, i) {
+    const t = (p.targets || []).filter((l) => x.pair.includes(l));
+    if (t.length === 1) return `Best match for ${t[0]}`;
+    if (t.length === 2) return `${t[0]} and ${t[1]} match each other`;
+    return p.pairs.length > 1 ? `Couple ${i + 1} of ${p.pairs.length}` : "Most likely couple";
+  }
+
+  function updateFocusButton() {
+    const picked = [...els.focusList.querySelectorAll("input:checked")].map((i) => i.value);
+    els.focusGo.disabled = !picked.length;
+    els.focusGo.textContent = picked.length === 1 ? `Find ${picked[0]}'s matches`
+      : picked.length ? `Find matches for ${picked.length} people` : "Find their matches";
+  }
+
+  function renderFocus(r) {
+    const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
+    const reasonOf = Object.fromEntries(r.prediction.excluded_people.map((x) => [x.label, x.reason]));
+    const people = r.faces.filter((f) => !f.features.duplicate_of);
+    const chosen = r.prediction.targets || [];
+    els.focusList.replaceChildren(...people.map((f) => {
+      const id = `focus-${f.label.replace(/\s+/g, "-")}`;
+      const out = reasonOf[f.label];
+      const input = el("input", { type: "checkbox", id, value: f.label });
+      input.checked = chosen.includes(f.label);
+      input.disabled = Boolean(out);
+      input.addEventListener("change", updateFocusButton);
+      return el("li", {}, input,
+        el("label", { htmlFor: id }, el("img", { src: crops[f.label].image, alt: "" }), f.label,
+          out ? el("span", { class: "focus-note" }, out === "may be under 18" || out.startsWith("marked")
+            ? "can't be matched (may be under 18)" : "can't be matched (age not checked)") : ""));
+    }));
+    els.focusPanel.hidden = people.length < 3;      // with two people there's nobody to choose between
+    els.focusClear.hidden = !chosen.length;
+    updateFocusButton();
+  }
+
+  els.focusGo.addEventListener("click", () => {
+    targets = [...els.focusList.querySelectorAll("input:checked")].map((i) => i.value);
+    if (targets.length) run(`Finding the best matches for ${targets.join(", ")}…`);
+  });
+  els.focusClear.addEventListener("click", () => {
+    targets = [];
+    run("Finding everyone's matches…");
+  });
+
+  function renderTargetOptions(r) {
+    const opts = r.prediction.target_options || [];
+    const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
+    els.targetOptions.replaceChildren(...opts.map((t) => el("section", {},
+      el("h4", {}, el("img", { src: crops[t.label].image, alt: "" }), `${t.label}'s best options`),
+      t.excluded_reason ? el("p", { class: "to-none" }, `${t.label} can't be matched: ${t.excluded_reason}.`)
+        : !t.options.length ? el("p", { class: "to-none" }, `Nobody else could be paired with ${t.label}.`)
+          : el("ol", {}, ...t.options.map((o) => el("li", {},
+            el("img", { src: crops[o.partner].image, alt: "" }),
+            el("span", {}, o.partner, o.below_cut_off ? el("span", { class: "to-low" }, " · below the match cut-off") : "",
+              el("span", { class: "to-bar", ariaHidden: "true" }, el("span", { style: `width:${o.match_score}%` }))),
+            el("span", { class: "to-score" }, `${o.match_score}/100`)))))));
+    els.targetOptions.hidden = !opts.length;
   }
 
   // ---- pages: #/ main, #/pairs other pairs, #/developer background details ----

@@ -38,15 +38,16 @@ OTHER_COLOUR = (150, 140, 150)   # BGR muted grey, for everyone else when a pair
 
 
 def annotate(image: np.ndarray, faces: list[Face], max_side: int = config.DISPLAY_MAX_SIDE,
-             highlight: list[list[str]] | None = None) -> np.ndarray:
+             highlight: list[list[str]] | None = None, scale: float | None = None) -> np.ndarray:
     """Return a (possibly downscaled) copy with labelled boxes.
 
     With ``highlight`` (a list of label pairs), each pair is drawn in rose and
-    joined by a line; everyone else is drawn in grey.
+    joined by a line; everyone else is drawn in grey. ``scale`` fixes the display
+    size (used by couples_montage); otherwise it is worked out from ``max_side``.
     """
     h, w = image.shape[:2]
     # Small photos are enlarged for display only (never for analysis) so labels stay readable.
-    s = min(max_side / max(h, w), max(1.0, 960 / max(h, w)))
+    s = scale if scale is not None else min(max_side / max(h, w), max(1.0, 960 / max(h, w)))
     if s == 1.0:
         out = image.copy()
     else:
@@ -88,6 +89,74 @@ def annotate(image: np.ndarray, faces: list[Face], max_side: int = config.DISPLA
         cv2.putText(out, text, (lx0 + pad, ly1 - pad), font, font_scale, (255, 255, 255),
                     max(1, thickness - 1), cv2.LINE_AA)
     return out
+
+
+MONTAGE_HEIGHT = 520     # px, each photo's height in the combined picture
+MONTAGE_GAP = 24         # px between photos
+LANE = 40                # px between the bracket lines above the photos
+
+
+def couples_montage(images: list[np.ndarray], faces: list[Face], pairs: list[dict]) -> np.ndarray:
+    """All photos side by side in one picture, with a line joining each predicted couple.
+
+    Used when there is more than one photo, so a couple whose two people are in
+    different photos is still joined (each photo on its own can't show that).
+    A couple inside one photo is joined across the photo as usual; a couple across
+    two photos is joined by a bracket drawn ABOVE the photos, one lane per couple,
+    so the line never crosses anyone's face. Each bracket carries the match score.
+    ``pairs`` are prediction entries: {"pair": [label_a, label_b], "match_score": n}.
+    """
+    highlight = [p["pair"] for p in pairs]
+    by_label = {f.label: f for f in faces}
+    cross = [p for p in pairs if all(x in by_label for x in p["pair"])
+             and by_label[p["pair"][0]].photo != by_label[p["pair"][1]].photo]
+
+    tiles, scales = [], []
+    for i, img in enumerate(images):
+        s = MONTAGE_HEIGHT / img.shape[0]
+        tiles.append(annotate(img, [f for f in faces if f.photo == i], highlight=highlight, scale=s))
+        scales.append(s)
+
+    band = (LANE * len(cross) + 30) if cross else 0
+    width = sum(t.shape[1] for t in tiles) + MONTAGE_GAP * (len(tiles) - 1)
+    canvas = np.full((band + MONTAGE_HEIGHT, width, 3), 250, np.uint8)
+    offset, x = {}, 0
+    for i, t in enumerate(tiles):
+        canvas[band:band + t.shape[0], x:x + t.shape[1]] = t
+        offset[i] = x
+        x += t.shape[1] + MONTAGE_GAP
+
+    def top_of(f: Face) -> tuple[int, int]:
+        """Just above the face's name label (the same sizes annotate() uses), so the line never hides it."""
+        s = scales[f.photo]
+        th_, tw_ = tiles[f.photo].shape[:2]
+        t = max(2, round(max(th_, tw_) / 450))
+        (_, text_h), _ = cv2.getTextSize("P", cv2.FONT_HERSHEY_SIMPLEX, max(0.45, max(th_, tw_) / 1500), max(1, t - 1))
+        y = round(f.y * s)
+        label_h = text_h + 2 * max(3, t * 2) + t
+        if y - label_h >= 0:          # label is drawn above the box
+            y -= label_h
+        return round(offset[f.photo] + f.cx * s), band + y
+
+    thickness = 4
+    font, font_scale = cv2.FONT_HERSHEY_SIMPLEX, 0.7
+    # Short brackets nearest the photos, long ones above them, so they cross as little as possible.
+    cross.sort(key=lambda p: abs(top_of(by_label[p["pair"][0]])[0] - top_of(by_label[p["pair"][1]])[0]))
+    for lane, p in enumerate(cross):
+        (x0, y0), (x1, y1) = (top_of(by_label[x]) for x in p["pair"])
+        ly = band - 22 - LANE * lane
+        path = np.array([(x0, y0), (x0, ly), (x1, ly), (x1, y1)], np.int32)
+        cv2.polylines(canvas, [path], False, (255, 255, 255), thickness + 4, cv2.LINE_AA)  # white edge: visible on any photo
+        cv2.polylines(canvas, [path], False, MATCH_COLOUR, thickness, cv2.LINE_AA)
+        for q in ((x0, y0), (x1, y1)):
+            cv2.circle(canvas, q, thickness + 3, MATCH_COLOUR, -1, cv2.LINE_AA)
+        text = f"{p['pair'][0].replace('Person ', '')} & {p['pair'][1].replace('Person ', '')}  {p['match_score']}"
+        (tw, th), _ = cv2.getTextSize(text, font, font_scale, 2)
+        mx, pad = (x0 + x1) // 2, 7
+        cv2.rectangle(canvas, (mx - tw // 2 - pad, ly - th // 2 - pad), (mx + tw // 2 + pad, ly + th // 2 + pad),
+                      MATCH_COLOUR, -1, cv2.LINE_AA)
+        cv2.putText(canvas, text, (mx - tw // 2, ly + th // 2), font, font_scale, (255, 255, 255), 2, cv2.LINE_AA)
+    return canvas
 
 
 def to_data_url(image: np.ndarray, fmt: str = "png", quality: int = 90) -> str:

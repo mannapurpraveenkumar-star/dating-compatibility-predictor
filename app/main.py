@@ -24,7 +24,7 @@ from app.faces.same_person import recognizer
 from app.features.age import adience_model, insightface_model
 from app.features.attractiveness import attractiveness_model
 from app.features.smile import ferplus_model
-from app.images.drawing import annotate, colour_hex, to_data_url
+from app.images.drawing import annotate, colour_hex, couples_montage, to_data_url
 from app.images.face_crops import crop_face
 from app.images.upload_checks import VisionError, decode_image
 from app.matching.choose_couples import MIN_MATCH_SCORE
@@ -105,6 +105,16 @@ def parse_age_answers(adults: str | None, children: str | None) -> dict[str, str
     return answers
 
 
+def parse_targets(raw: str | None) -> list[str]:
+    """The optional "targets" form field: comma-separated labels, e.g. "Person C,Person F"."""
+    out = []
+    for label in (raw or "").split(","):
+        label = label.strip()
+        if label and LABEL_RE.match(label) and label not in out:
+            out.append(label)
+    return out[:config.MAX_FACES]
+
+
 def parse_weights_field(raw: str | None) -> dict | None:
     """The optional "weights" form field: JSON like {"age": 40, "closeness": 0}."""
     if not raw:
@@ -117,7 +127,7 @@ def parse_weights_field(raw: str | None) -> dict | None:
 
 
 def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
-             weights: dict | None = None) -> dict:
+             weights: dict | None = None, targets: list[str] | None = None) -> dict:
     """CPU-bound work, run in a worker thread. Everything stays in memory."""
     photos = []
     for i, data in enumerate(datas):
@@ -131,7 +141,7 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
     if config.LOW_MEMORY:
         get_detector().release()
         release_memory()
-    result = analyse_photos(photos, age_answers, weights)
+    result = analyse_photos(photos, age_answers, weights, targets)
 
     pairs = [p["pair"] for p in result["prediction"]["pairs"]]
     matched = {label for pair in pairs for label in pair}
@@ -145,6 +155,11 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
     ]
     result["annotated_images"] = annotated
     result["annotated_image"] = annotated[0]
+    # Several photos: one combined picture, so couples across photos are joined by a line too.
+    all_faces = [f for _, det in photos for f in det.faces]
+    result["couples_image"] = (to_data_url(couples_montage([d.image for d, _ in photos], all_faces,
+                                                           result["prediction"]["pairs"]), fmt="jpeg", quality=85)
+                               if len(photos) > 1 and pairs else None)
     result["crops"] = crops
     result["log_id"] = debug_log.record(result)   # features and scores only, never the image
     result["report_markdown"] = build_markdown(result)
@@ -207,6 +222,8 @@ async def analyse_photo(request: Request):
     age_answers = parse_age_answers(adults if isinstance(adults, str) else None,
                                     children if isinstance(children, str) else None)
     weights = parse_weights_field(weights_raw if isinstance(weights_raw, str) else None)
+    targets_raw = form.get("targets")
+    targets = parse_targets(targets_raw if isinstance(targets_raw, str) else None)
     if not uploads:
         await form.close()
         raise _error(400, "missing_file", "No photo was uploaded. Choose a JPEG, PNG or WebP image.")
@@ -220,7 +237,7 @@ async def analyse_photo(request: Request):
         await form.close()  # releases any spooled temporary file immediately
 
     try:
-        result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights)
+        result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights, targets)
         # Photos are kept only when the user ticked the consent box.
         result["consent"] = (await run_in_threadpool(consent_store.save, datas, result)
                              if consent_given else {"saved": False, "reference": None})

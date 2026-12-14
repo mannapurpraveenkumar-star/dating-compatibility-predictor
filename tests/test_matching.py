@@ -239,3 +239,36 @@ def test_pairs_from_different_photos_skip_proximity():
     for key in ("closeness", "side_by_side", "leaning_in", "height"):
         assert s["components"][key] is None
     assert s["match_score"] > 0
+
+
+# ---- "Find a match for someone" (targets) ------------------------------------------
+def _people(*labels):
+    return {l: {"age": {"years": 30, "adult": True, "gender": None}} for l in labels}
+
+
+def _pair(a, b, score):
+    return {"a": a, "b": b, "match_score": score, "reasons": [], "breakdown": [], "blocked": False}
+
+
+def test_targets_only_consider_pairs_with_a_chosen_person():
+    from app.matching.choose_couples import predict
+    people = _people("Person A", "Person B", "Person C", "Person D")
+    scored = [_pair("Person A", "Person B", 90), _pair("Person C", "Person D", 95),
+              _pair("Person A", "Person C", 70), _pair("Person B", "Person D", 60)]
+    everyone = predict(scored, people, 4)
+    assert {tuple(p["pair"]) for p in everyone["pairs"]} == {("Person A", "Person B"), ("Person C", "Person D")}
+    focus = predict(scored, people, 4, targets=["Person C"])
+    assert [p["pair"] for p in focus["pairs"]] == [["Person C", "Person D"]]
+    assert focus["targets"] == ["Person C"]
+    opts = focus["target_options"][0]
+    assert opts["label"] == "Person C" and [o["partner"] for o in opts["options"]] == ["Person D", "Person A"]
+    status = {s["label"]: s["status"] for s in focus["people_status"]}
+    assert status["Person A"] == "not_selected" and status["Person D"] == "paired"
+    assert focus["message"].startswith("Best match for Person C")
+
+
+def test_unknown_targets_are_ignored_and_repeats_map_to_the_kept_person():
+    from app.matching.choose_couples import clean_targets
+    people = _people("Person A", "Person B")
+    people["Person B"]["duplicate_of"] = "Person A"
+    assert clean_targets(["Person Z", "Person B", "Person A"], people) == ["Person A"]
