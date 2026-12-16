@@ -28,11 +28,16 @@ def exclusion_reason(person: dict) -> str:
     return age.get("reason") or "age could not be checked"
 
 
-def same_apparent_gender(pa: dict, pb: dict) -> bool:
-    """True only when the model is confident both people have the same apparent gender."""
+def same_apparent_gender(pa: dict, pb: dict, enabled: bool | None = None) -> bool:
+    """True only when the model is confident both people have the same apparent gender.
+
+    ``enabled`` lets one analysis switch the rule off (the user's "Only pair a man and
+    a woman" tick box); None means the setting in config.py.
+    """
     ga = (pa.get("age") or {}).get("gender")
     gb = (pb.get("age") or {}).get("gender")
-    if not config.GENDER_RULE_ENABLED or not ga or not gb:
+    enabled = config.GENDER_RULE_ENABLED if enabled is None else enabled
+    if not enabled or not ga or not gb:
         return False
     confident = min(ga["confidence"], gb["confidence"]) >= config.GENDER_CONFIDENT
     return confident and ga["apparent"] == gb["apparent"]

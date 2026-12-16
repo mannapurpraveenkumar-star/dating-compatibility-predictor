@@ -372,9 +372,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 /* ---- all photos together (several photos) ---- */
 .couples-figure { margin: 0 0 18px; }
-.couples-open { display: block; width: 100%; padding: 0; border: 1px solid #e6d9df; border-radius: 12px; overflow: hidden; background: #faf7f8; cursor: zoom-in; }
-.couples-open img { display: block; width: 100%; height: auto; }
-.couples-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.couples-scroll { border: 1px solid #e6d9df; border-radius: 12px; overflow-x: auto; background: #faf7f8; }
+.couples-scroll img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+@media (max-width: 760px) {           /* on phones keep faces readable: scroll sideways instead of shrinking */
+  .couples-scroll img { width: auto; height: 300px; max-width: none; }
+}
+.link-btn { border: 0; background: none; padding: 0 0 0 6px; color: var(--rose); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.link-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .couples-figure figcaption { margin-top: 6px; font-size: .9rem; color: var(--ink-soft); }
 
 /* ---- find a match for someone ---- */
@@ -402,3 +406,18 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .target-options .to-score { font-weight: 700; font-variant-numeric: tabular-nums; }
 .target-options .to-low { color: var(--ink-soft); font-weight: 400; font-size: .8rem; }
 .target-options .to-none { color: var(--ink-soft); margin: 0; }
+
+
+/* ---- privacy, restored results, gender rule, things to know, developer password ---- */
+.privacy-note { margin: 14px 2px 0; font-size: .92rem; color: var(--ink-soft); }
+.restored-note { margin: 8px 0 14px; padding: 10px 14px; border-radius: 10px; background: #fff7e6; border: 1px solid #f1dcae; }
+.rule-toggle { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 4px; cursor: pointer; }
+.rule-toggle input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--rose); flex: none; }
+.things-to-know summary { cursor: pointer; list-style: revert; }
+.things-to-know summary h3 { display: inline; }
+.things-to-know ul { margin: 12px 0 0; padding-left: 1.2em; display: grid; gap: 6px; }
+.dev-login { margin: 18px 0; max-width: 420px; display: grid; gap: 8px; }
+.dev-login-row { display: flex; gap: 8px; }
+.dev-login input { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #d8c6ce; font: inherit; }
+.phone-only { display: none; }
+@media (max-width: 760px) { .phone-only { display: inline; } }

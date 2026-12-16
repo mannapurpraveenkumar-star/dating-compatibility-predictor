@@ -41,3 +41,13 @@ def single_jpg() -> bytes:
 @pytest.fixture
 def no_face_jpg() -> bytes:
     return load("no_face.jpg")
+
+
+
+@pytest.fixture(autouse=True)
+def _fresh_measurements():
+    """Each test measures its photos afresh (the app caches measurements between requests)."""
+    from app.pipeline import clear_measure_cache
+    clear_measure_cache()
+    yield
+    clear_measure_cache()

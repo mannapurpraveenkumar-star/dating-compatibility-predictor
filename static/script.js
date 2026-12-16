@@ -25,10 +25,14 @@
     couplesFigure: $("couples-figure"), couplesImg: $("couples-img"), couplesOpen: $("couples-open"),
     focusPanel: $("focus-panel"), focusList: $("focus-list"), focusGo: $("focus-go"), focusClear: $("focus-clear"),
     targetOptions: $("target-options"), resultsTitle: $("results-title"),
+    genderRule: $("gender-rule"), privacyUnless: $("privacy-unless"), restoredNote: $("restored-note"),
+    limitationsList: $("limitations-list"), ageSafetyNote: $("age-safety-note"),
+    devLogin: $("dev-login"), devPassword: $("dev-password"), devLoginError: $("dev-login-error"), devContent: $("dev-content"),
   };
 
   const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
   let maxBytes = 10 * 1024 * 1024;
+  let maxPixels = 16_000_000;
   let maxPhotos = 5;
   let files = [];
   let previewUrls = [];
@@ -36,6 +40,8 @@
   let factors = [];          // [{key, name, group, default_weight, description}]
   let weights = null;        // {key: 0-100}; null until the factor list has loaded
   let answers = null;        // the user's "Check ages" answers, kept for recalculations
+  let genderRuleDefault = true;
+  let restoring = false;
   let targets = [];          // people to find matches for ("Find a match for someone"); empty = everyone
   let askedToKeep = false;   // consent is sent with the first analysis only, never with recalculations
 
@@ -73,20 +79,29 @@
 
   // ---- limits and factors from the server --------------------------------
   let health = null;
+  // The free server sleeps when nobody uses it; the first visit wakes it (up to a minute).
+  const wakeTimer = setTimeout(() => setStatus("Waking up the server… The free server sleeps when nobody has used it for a while. This can take up to a minute.", true), 2500);
   fetch("/api/health")
     .then((r) => r.json())
     .then((h) => {
+      clearTimeout(wakeTimer);
+      if (els.status.textContent.startsWith("Waking up")) setStatus("");
       health = h;
+      genderRuleDefault = h.gender_rule_default !== false;
+      if (!lastResult) els.genderRule.checked = genderRuleDefault;
       renderModels();
       if (h.limits) {
         maxBytes = h.limits.max_upload_mb * 1024 * 1024;
         maxPhotos = h.limits.max_photos || maxPhotos;
-        els.limits.textContent = `JPEG, PNG or WebP, up to ${maxPhotos} photos of ${h.limits.max_upload_mb} MB each`;
+        maxPixels = (h.limits.max_megapixels || 16) * 1_000_000;
+        els.limits.textContent = `JPEG, PNG, WebP or iPhone (HEIC) photos, up to ${maxPhotos} at a time. Large photos are made smaller automatically.`;
       }
       if (!h.detector_ready) showError(`The face detector isn't ready: ${h.detector_error}`);
       els.consentBlock.hidden = h.consent_collection === false;
+      els.privacyUnless.hidden = h.consent_collection === false;
+      if (currentView() === "dev") route();       // the developer page may need its password
     })
-    .catch(() => showError("Can't reach the server. Check that it is running, then reload this page."));
+    .catch(() => { clearTimeout(wakeTimer); setStatus(""); showError("Can't reach the server. Check that it is running, then reload this page."); });
 
   fetch("/api/factors")
     .then((r) => r.json())
@@ -102,21 +117,65 @@
   // up to maxPhotos. Each one can be removed on its own, or all at once.
   const sameFile = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
 
-  function addFiles(list) {
+  const isHeic = (f) => /image\/hei[cf]/.test(f.type) || /\.(heic|heif)$/i.test(f.name);
+  const isAccepted = (f) => ACCEPTED.includes(f.type) || isHeic(f) || (!f.type && /\.(jpe?g|png|webp)$/i.test(f.name));
+
+  // Photos that are too big (bytes or megapixels), and iPhone HEIC photos, are redrawn
+  // in the browser as a JPEG that fits the limits, so the user never has to resize them.
+  async function preparePhoto(f) {
+    const needsWork = isHeic(f) || f.size > maxBytes || !ACCEPTED.includes(f.type);
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(f, { imageOrientation: "from-image" });
+    } catch {
+      if (isHeic(f)) throw new Error(`“${f.name}” is an iPhone HEIC photo, which this browser can't open. Please convert it to JPEG first, or upload it straight from the iPhone (the iPhone converts it automatically). To make new iPhone photos JPEG: Settings → Camera → Formats → Most Compatible`);
+      if (!needsWork) return f;                      // let the server give its own, exact message
+      throw new Error(`“${f.name}” couldn't be opened as an image`);
+    }
+    const pixels = bitmap.width * bitmap.height;
+    const limit = Math.min(maxPixels * 0.9, 4096 * 4096);
+    if (!needsWork && pixels <= maxPixels) { bitmap.close(); return f; }
+    const s = Math.min(1, Math.sqrt(limit / pixels));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * s);
+    canvas.height = Math.round(bitmap.height * s);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    let quality = 0.92, blob;
+    do {
+      blob = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", quality));
+      quality -= 0.1;
+    } while (blob && blob.size > maxBytes && quality > 0.5);
+    if (!blob || blob.size > maxBytes) throw new Error(`“${f.name}” is too large even after making it smaller`);
+    const name = f.name.replace(/\.[^.]+$/, "") + ".jpg";
+    return new File([blob], name, { type: "image/jpeg", lastModified: f.lastModified });
+  }
+
+  async function addFiles(list) {
     showError("");
     const problems = [];
-    let added = 0;
-    for (const f of Array.from(list || [])) {
-      if (!ACCEPTED.includes(f.type)) { problems.push(`“${f.name}” isn't a JPEG, PNG or WebP image`); continue; }
-      if (f.size > maxBytes) { problems.push(`“${f.name}” is ${formatBytes(f.size)} (limit ${formatBytes(maxBytes)})`); continue; }
-      if (files.some((g) => sameFile(f, g))) continue;            // already chosen
+    let added = 0, shrunk = 0;
+    const incoming = Array.from(list || []);
+    if (incoming.length) setStatus("Preparing photos…", true);
+    for (const f of incoming) {
+      if (!isAccepted(f)) { problems.push(`“${f.name}” isn't a photo (JPEG, PNG, WebP or HEIC)`); continue; }
+      if (files.some((g) => g.original && sameFile(f, g.original))) continue;    // already chosen
       if (files.length >= maxPhotos) { problems.push(`only ${maxPhotos} photos can be used at once, so “${f.name}” was left out`); continue; }
-      files.push(f);
-      previewUrls.push(URL.createObjectURL(f));
-      added++;
+      try {
+        const ready = await preparePhoto(f);
+        if (ready !== f) shrunk++;
+        ready.original = f;
+        files.push(ready);
+        previewUrls.push(URL.createObjectURL(ready));
+        added++;
+      } catch (err) {
+        problems.push(err.message);
+      }
     }
+    setStatus("");
     if (problems.length) showError(`Not added: ${problems.join("; ")}.`);
     if (added || !files.length) selectionChanged();
+    if (shrunk) setStatus(`${shrunk === 1 ? "One photo was" : `${shrunk} photos were`} made smaller to upload faster. Ready. Press Find couples.`);
   }
 
   function removeFile(i) {
@@ -137,6 +196,7 @@
   function selectionChanged() {
     answers = null;                       // age answers belong to the old set of faces
     targets = [];                         // so do the chosen people
+    els.restoredNote.hidden = true;
     els.input.value = "";                 // so the same photo can be chosen again after removing it
     const n = files.length;
     const tiles = files.map((f, i) => {
@@ -167,7 +227,10 @@
   ["dragleave", "drop"].forEach((t) =>
     els.drop.addEventListener(t, (e) => { e.preventDefault(); els.drop.classList.remove("dragging"); }));
   els.drop.addEventListener("drop", (e) => {
-    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+    const dt = e.dataTransfer;
+    if (dt && dt.files.length) addFiles(dt.files);
+    else if (dt && [...dt.types].some((t) => t === "text/uri-list" || t === "text/html"))
+      showError("That looks like a picture from a website. Please save it to your computer first, then drop the file here.");
   });
   // Stop the browser opening a photo dropped just outside the zone.
   window.addEventListener("dragover", (e) => e.preventDefault());
@@ -183,10 +246,21 @@
   });
 
   async function run(message) {
-    if (!files.length) return;
+    if (!files.length) {
+      if (lastResult) showError("The photos aren't loaded any more (the page was reloaded). Please choose them again.");
+      return;
+    }
     showError("");
     for (const b of [els.analyse, els.change, els.findPairs, els.recalc, els.focusGo, els.focusClear]) b.disabled = true;
-    setStatus(message, true);
+    const started = Date.now();
+    const tick = () => {
+      const secs = Math.round((Date.now() - started) / 1000);
+      setStatus(`${message} ${secs} s` + (secs >= 6 ? " · this can take up to a minute for big groups or several photos." : ""), true);
+    };
+    tick();
+    const ticker = setInterval(tick, 1000);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 180_000);
 
     const body = new FormData();
     for (const f of files) body.append("photo", f, f.name);
@@ -196,10 +270,11 @@
     }
     if (weights) body.append("weights", JSON.stringify(weights));
     if (targets.length) body.append("targets", targets.join(","));
+    if (els.genderRule) body.append("gender_rule", els.genderRule.checked ? "on" : "off");
     if (askedToKeep) body.append("consent", "yes");
     askedToKeep = false;
     try {
-      const res = await fetch("/api/analyse", { method: "POST", body });
+      const res = await fetch("/api/analyse", { method: "POST", body, signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch { /* non-JSON error page */ }
       if (!res.ok) {
@@ -207,13 +282,20 @@
         throw new Error(typeof msg === "string" ? msg : `The server returned an error (${res.status}).`);
       }
       lastResult = data;
+      els.restoredNote.hidden = true;
       render(data);
-      setStatus("Analysis complete.");
+      try { sessionStorage.setItem("dg-last-result", JSON.stringify(data)); }
+      catch { /* too big or storage blocked: results just won't survive a reload */ }
+      setStatus(data.measurements_reused ? "Updated." : "Analysis complete.");
     } catch (err) {
-      const msg = err instanceof TypeError ? "Can't reach the server. Check that it is running." : err.message;
+      const msg = err.name === "AbortError"
+        ? "This is taking too long, so it was stopped. Try fewer or smaller photos, or try again in a minute."
+        : err instanceof TypeError ? "Can't reach the server. Check your connection, then try again." : err.message;
       showError(msg);
       setStatus("");
     } finally {
+      clearInterval(ticker);
+      clearTimeout(timeout);
       els.analyse.disabled = !files.length;
       for (const b of [els.change, els.findPairs, els.recalc, els.focusClear]) b.disabled = false;
       updateFocusButton();
@@ -469,10 +551,12 @@
       tile.addEventListener("click", () => openViewer(src, caption));
       return el("li", {}, tile, el("span", { class: "photo-cap" }, caption));
     }));
-    els.photosNote.textContent = p.pairs.length
+    const capped = r.detector && r.detector.capped_at
+      ? ` Only the ${r.detector.capped_at} clearest faces were used (${r.detector.total_detected} were found).` : "";
+    els.photosNote.textContent = (p.pairs.length
       ? "Couples are outlined in pink. Press a photo to see it bigger."
       : r.face_count ? "Press a photo to see it bigger."
-        : "No faces found. Faces may be too small, turned away, covered or poorly lit.";
+        : "No faces found. Faces may be too small, turned away, covered or poorly lit.") + capped;
   }
 
   function openViewer(src, caption) {
@@ -483,6 +567,7 @@
     else window.open(src, "_blank");
   }
   els.couplesOpen.addEventListener("click", () => openViewer(els.couplesImg.src, "All photos together"));
+  els.couplesImg.addEventListener("click", () => openViewer(els.couplesImg.src, "All photos together"));
   els.viewerClose.addEventListener("click", () => els.viewer.close());
   els.viewer.addEventListener("click", (e) => { if (e.target === els.viewer) els.viewer.close(); });
 
@@ -539,6 +624,9 @@
     renderOtherPairs(r);
     renderPeopleSimple(r);
     els.otherPairsLink.hidden = n < 2;
+    els.limitationsList.replaceChildren(...(r.limitations || []).map((x) => el("li", {}, x)));
+    els.ageSafetyNote.hidden = !p.excluded_people.some((x) => x.reason === "may be under 18");
+    if (typeof r.gender_rule === "boolean") els.genderRule.checked = r.gender_rule;
 
     // gallery: every person's result, so nobody is left unexplained
     const status = Object.fromEntries((p.people_status || []).map((s) => [s.label, s]));
@@ -561,7 +649,7 @@
     els.devEmpty.hidden = n > 0;
     renderAgeCheck(r);
     els.results.hidden = false;
-    if (currentView() === "main") {
+    if (currentView() === "main" && !restoring) {
       els.results.focus({ preventScroll: true });
       els.results.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     }
@@ -641,11 +729,28 @@
     els.viewPairs.hidden = view !== "pairs";
     els.viewDev.hidden = view !== "dev";
     els.devBadge.hidden = view !== "dev";
-    if (view === "dev") loadEvaluation();
+    if (view === "dev") {
+      const locked = Boolean(health && health.developer_password) && !devPass();
+      els.devLogin.hidden = !locked;
+      els.devContent.hidden = locked;
+      if (!locked) loadEvaluation();
+    }
     const target = view === "pairs" ? els.viewPairs : view === "dev" ? els.viewDev : null;
     if (target) { window.scrollTo({ top: 0 }); target.focus({ preventScroll: true }); }
     else if (lastResult) els.results.scrollIntoView();
   }
+  // Bring back the last results after a page reload (they are kept only in this browser tab).
+  try {
+    const saved = sessionStorage.getItem("dg-last-result");
+    if (saved) {
+      lastResult = JSON.parse(saved);
+      restoring = true;
+      render(lastResult);
+      restoring = false;
+      els.restoredNote.hidden = false;
+    }
+  } catch { lastResult = null; restoring = false; }
+
   window.addEventListener("hashchange", route);
   route();
 
@@ -659,8 +764,28 @@
       `${health.consent_collection ? `${health.consented_uploads} (in data/consented)` : "collection switched off"}.`;
   }
 
+  function devPass() {
+    try { return sessionStorage.getItem("dg-dev-password") || ""; } catch { return ""; }
+  }
+
+  els.devLogin.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.devLoginError.hidden = true;
+    const pass = els.devPassword.value;
+    const res = await fetch("/api/developer/check", { method: "POST", headers: { "X-Developer-Password": pass } })
+      .catch(() => null);
+    if (res && res.ok) {
+      try { sessionStorage.setItem("dg-dev-password", pass); } catch { /* asked again next time */ }
+      els.devPassword.value = "";
+      route();
+    } else {
+      els.devLoginError.textContent = res ? "That password isn't right." : "Can't reach the server.";
+      els.devLoginError.hidden = false;
+    }
+  });
+
   function loadEvaluation() {
-    fetch("/api/evaluation")
+    fetch("/api/evaluation", { headers: { "X-Developer-Password": devPass() } })
       .then((r) => r.json())
       .then((d) => {
         els.evaluationReport.hidden = true;

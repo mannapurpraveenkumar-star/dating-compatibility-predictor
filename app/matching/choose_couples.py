@@ -97,13 +97,13 @@ def best_matching(candidates: list[dict]) -> list[dict]:
     the threshold means a strong pair is never broken up just to make two weak ones.
     """
     people = sorted({p["a"] for p in candidates} | {p["b"] for p in candidates})
-    if len(people) > MAX_JOINT_PEOPLE:          # very large groups: best-first instead
+    if len(people) > MAX_JOINT_PEOPLE:          # very large groups: best-first, then improve it
         chosen, used = [], set()
         for p in candidates:                    # already sorted best-first
             if p["a"] not in used and p["b"] not in used:
                 chosen.append(p)
                 used.update((p["a"], p["b"]))
-        return chosen
+        return improve_by_swapping(chosen, candidates)
     index = {name: i for i, name in enumerate(people)}
     edges = {}
     for p in candidates:
@@ -128,6 +128,32 @@ def best_matching(candidates: list[dict]) -> list[dict]:
 
     _, picked = solve((1 << len(people)) - 1)
     return [edges.get((i, j)) or edges.get((j, i)) for i, j in picked]
+
+
+def improve_by_swapping(chosen: list[dict], candidates: list[dict], max_rounds: int = 50) -> list[dict]:
+    """Make a best-first choice better: for any two chosen couples A-B and C-D, try
+    A-C + B-D and A-D + B-C, and keep a swap whenever it raises the total. Repeats
+    until no swap helps. Used for groups too big for the exact search.
+    """
+    edge = {frozenset((p["a"], p["b"])): p for p in candidates}
+    gain = lambda p: p["match_score"] - MIN_MATCH_SCORE
+    chosen = list(chosen)
+    for _ in range(max_rounds):
+        improved = False
+        for i in range(len(chosen)):
+            for j in range(i + 1, len(chosen)):
+                a, b = chosen[i]["a"], chosen[i]["b"]
+                c, d = chosen[j]["a"], chosen[j]["b"]
+                now = gain(chosen[i]) + gain(chosen[j])
+                for x, y in (((a, c), (b, d)), ((a, d), (b, c))):
+                    p, q = edge.get(frozenset(x)), edge.get(frozenset(y))
+                    if p and q and gain(p) + gain(q) > now + 1e-9:
+                        chosen[i], chosen[j] = p, q
+                        now, improved = gain(p) + gain(q), True
+                        a, b, c, d = p["a"], p["b"], q["a"], q["b"]
+        if not improved:
+            break
+    return chosen
 
 
 def clean_targets(targets: list[str] | None, people: dict[str, dict]) -> list[str]:

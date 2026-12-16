@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import threading
 import time
 
@@ -80,6 +81,8 @@ def health():
         "attractiveness_model": attractiveness_model.available,
         "same_person_model": recognizer.available,
         "consent_collection": config.CONSENT_COLLECTION_ENABLED,
+        "gender_rule_default": config.GENDER_RULE_ENABLED,
+        "developer_password": bool(config.DEVELOPER_PASSWORD),
         "consented_uploads": consent_store.count(),
         "detector_error": detector_error,
         "limits": {
@@ -127,7 +130,8 @@ def parse_weights_field(raw: str | None) -> dict | None:
 
 
 def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
-             weights: dict | None = None, targets: list[str] | None = None) -> dict:
+             weights: dict | None = None, targets: list[str] | None = None,
+             gender_rule: bool | None = None) -> dict:
     """CPU-bound work, run in a worker thread. Everything stays in memory."""
     photos = []
     for i, data in enumerate(datas):
@@ -141,7 +145,7 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
     if config.LOW_MEMORY:
         get_detector().release()
         release_memory()
-    result = analyse_photos(photos, age_answers, weights, targets)
+    result = analyse_photos(photos, age_answers, weights, targets, gender_rule)
 
     pairs = [p["pair"] for p in result["prediction"]["pairs"]]
     matched = {label for pair in pairs for label in pair}
@@ -168,17 +172,40 @@ def _process(datas: list[bytes], age_answers: dict[str, str] | None = None,
 
 
 def _process_one_at_a_time(*args):
-    with _analysis_lock:
-        try:
-            return _process(*args)
-        finally:
-            release_memory()
+    # One analysis at a time keeps memory low; a request that can't get its turn in
+    # ANALYSIS_WAIT_SECONDS is told the server is busy rather than left hanging.
+    if not _analysis_lock.acquire(timeout=config.ANALYSIS_WAIT_SECONDS):
+        raise VisionError("The server is busy analysing other photos. Please try again in a minute.",
+                          code="busy", status_code=503)
+    try:
+        return _process(*args)
+    finally:
+        _analysis_lock.release()
+        release_memory()
+
+
+def _developer_ok(request: Request) -> bool:
+    """True when no developer password is set, or the request carries the right one."""
+    if not config.DEVELOPER_PASSWORD:
+        return True
+    given = request.headers.get("x-developer-password", "")
+    return secrets.compare_digest(given.encode(), config.DEVELOPER_PASSWORD.encode())
+
+
+@app.post("/api/developer/check")
+def developer_check(request: Request):
+    """The developer page asks for the password (if one is set) and checks it here."""
+    if not _developer_ok(request):
+        raise _error(401, "wrong_password", "That password isn't right.")
+    return {"ok": True}
 
 
 @app.get("/api/evaluation")
-def evaluation_report():
+def evaluation_report(request: Request):
     """For the developer page: the latest attractiveness evaluation, if it has been run
     (scripts/evaluate_attractiveness.py writes reports/attractiveness_evaluation/report.md)."""
+    if not _developer_ok(request):
+        raise _error(401, "developer_password", "The developer page needs its password.")
     path = config.EVALUATION_REPORT_PATH
     if not path.is_file():
         return {"available": False, "report_markdown": None,
@@ -224,6 +251,8 @@ async def analyse_photo(request: Request):
     weights = parse_weights_field(weights_raw if isinstance(weights_raw, str) else None)
     targets_raw = form.get("targets")
     targets = parse_targets(targets_raw if isinstance(targets_raw, str) else None)
+    gender_raw = form.get("gender_rule")
+    gender_rule = None if gender_raw not in ("on", "off") else gender_raw == "on"
     if not uploads:
         await form.close()
         raise _error(400, "missing_file", "No photo was uploaded. Choose a JPEG, PNG or WebP image.")
@@ -237,7 +266,7 @@ async def analyse_photo(request: Request):
         await form.close()  # releases any spooled temporary file immediately
 
     try:
-        result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights, targets)
+        result = await run_in_threadpool(_process_one_at_a_time, datas, age_answers, weights, targets, gender_rule)
         # Photos are kept only when the user ticked the consent box.
         result["consent"] = (await run_in_threadpool(consent_store.save, datas, result)
                              if consent_given else {"saved": False, "reference": None})

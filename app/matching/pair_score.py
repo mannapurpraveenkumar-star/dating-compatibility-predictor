@@ -21,7 +21,7 @@ from app.matching.rules import same_apparent_gender
 
 
 def score_pair(a: Face, b: Face, pa: dict, pb: dict, geometry: dict | None,
-               weights: dict[str, int] | None = None) -> dict:
+               weights: dict[str, int] | None = None, gender_rule: bool | None = None) -> dict:
     weights = weights or DEFAULT_WEIGHTS
     pair = PairContext(a, b, pa, pb, geometry)
     ratings = {f.key: f.rate(pair) for f in FACTORS}
@@ -45,7 +45,7 @@ def score_pair(a: Face, b: Face, pa: dict, pb: dict, geometry: dict | None,
     return {
         "a": a.label, "b": b.label,
         "same_photo": geometry is not None,
-        "blocked": "same apparent gender" if same_apparent_gender(pa, pb) else None,
+        "blocked": "same apparent gender" if same_apparent_gender(pa, pb, gender_rule) else None,
         "match_score": round(score),
         "components": {k: (None if v is None else round(v, 2)) for k, v in ratings.items()},
         "breakdown": breakdown,

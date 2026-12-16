@@ -78,7 +78,7 @@ CHILD_SIGNAL_LIMIT = 0.35      # band model's average probability of age 12 or u
 # Predicted pairs must be one man and one woman, because in this project's photos
 # the couples are parents. This rules out same-sex couples, and gender read from a
 # face can be wrong, so it only applies when the model is confident for BOTH people.
-GENDER_RULE_ENABLED = True
+GENDER_RULE_ENABLED = True     # the default; users can switch it off per analysis
 GENDER_CONFIDENT = 0.85
 
 # ---- Attribute thresholds (documented in README) -------------------------
@@ -131,3 +131,14 @@ LOW_CONFIDENCE = 0.75           # detections between SCORE_THRESHOLD and this ar
 # predictions can be traced to the feature that caused them. Set to False to stop.
 DEBUG_LOG_ENABLED = os.getenv("DEBUG_LOG", "1") == "1"   # on locally, off on Render (DEBUG_LOG=0)
 DEBUG_LOG_PATH = PROJECT_ROOT / "logs" / "analysis_log.jsonl"
+
+
+# ---------------------------------------------------------------------------
+# Busy server and developer page
+# ---------------------------------------------------------------------------
+# Analyses run one at a time (memory). A request that has waited this long for its
+# turn gets a friendly "busy, try again" message instead of hanging.
+ANALYSIS_WAIT_SECONDS = int(os.getenv("ANALYSIS_WAIT_SECONDS", "90"))
+# Optional password for the developer page (#/developer). Empty = no password.
+# On Render: Environment -> DEVELOPER_PASSWORD.
+DEVELOPER_PASSWORD = os.getenv("DEVELOPER_PASSWORD", "")

@@ -189,8 +189,28 @@ API docs (from FastAPI): http://127.0.0.1:8000/docs
 | `/#/pairs` | Users, via **See other pairs** | Every other pair's score and a short reason it wasn't matched |
 | `/#/developer` | You (not linked anywhere) | Every person's and every pair's full ratings, statuses, report downloads, model status and the attractiveness evaluation |
 
-Open the developer page in the same browser tab after analysing photos, so it has the results to show. It is
-hidden, not protected: anyone who types the address can open it.
+Open the developer page in the same browser tab after analysing photos, so it has the results to show. It isn't
+linked anywhere. To protect it with a password, set the environment variable `DEVELOPER_PASSWORD` (on Render:
+Environment → Add). The page then asks for it, and the evaluation results are only sent with the right password.
+
+**Using the site**
+
+- **Uploading:** add photos one at a time or several at once, up to 5. Photos over 16 megapixels or 10 MB are made
+  smaller in the browser before upload. iPhone HEIC photos are converted where the browser can open them
+  (otherwise a message explains how to get a JPEG).
+- **Several photos:** a combined picture shows all photos side by side, with each couple joined by a line, even
+  across photos (`couples_image` in the API result).
+- **Find a match for someone:** choose one or more people; only pairs that include them are considered, and each
+  gets their top 5 options.
+- **Only pair a man and a woman:** on by default; untick it (under the sliders) to let any two adults be paired.
+- **Recalculate is fast:** each person's measurements are kept in memory for the last 4 sets of photos (numbers
+  only, no photos), so changing weights, chosen people, age answers or the gender option skips the models.
+- **Waiting:** the page shows the seconds passed, says when the free server is waking up, and stops after 3 minutes
+  with a clear message. If another analysis is running for more than `ANALYSIS_WAIT_SECONDS` (default 90), the
+  server answers "busy, try again".
+- **Reloading the page** keeps the last results in that browser tab; choose the photos again to change settings.
+- **Large groups:** over 16 adults, couples are chosen best-first and then improved by swapping partners between
+  couples while that raises the total. Over 40 faces, only the 40 clearest are used and the page says so.
 
 ## 3. Testing
 
@@ -280,7 +300,12 @@ Changes from the suggested structure, and why:
 
 ## 5. API
 
-`POST /api/analyse`: multipart form with a field named `photo`.
+`POST /api/analyse`: multipart form with a field named `photo` (repeat it for up to 5 photos). Optional fields:
+`weights` (JSON, factor key → 0–100), `adults` / `children` (comma-separated labels from "Help us check ages"),
+`targets` (comma-separated labels to find matches for), `gender_rule` (`on` or `off`) and `consent` (`yes`).
+
+`POST /api/developer/check` and `GET /api/evaluation` need the header `X-Developer-Password` when
+`DEVELOPER_PASSWORD` is set.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -292,6 +317,7 @@ Changes from the suggested structure, and why:
 | 422 | `corrupted_image`, `image_too_small` | Can't be decoded, or under 64 px |
 | 500 | `internal_error`, `detection_failed` | Unexpected failure; the server keeps running |
 | 503 | `detector_unavailable` | Model file or OpenCV feature missing |
+| 503 | `busy` | Another analysis held the server for longer than `ANALYSIS_WAIT_SECONDS` |
 
 Errors look like `{"detail": {"code": "...", "message": "..."}}`.
 
