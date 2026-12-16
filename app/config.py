@@ -17,6 +17,13 @@ EVALUATION_RESULTS_PATH = EVALUATION_REPORT_PATH.with_name("results.json")
 # Photos kept ONLY when the user ticks "Help improve the model" (app/consent_store.py).
 CONSENT_DIR = PROJECT_ROOT / "data" / "consented"
 CONSENT_COLLECTION_ENABLED = os.getenv("CONSENT_COLLECTION", "1") == "1"
+# Optional: keep shared photos in a SEPARATE PRIVATE GitHub repository instead of
+# data/consented (Render's disk is wiped on every restart). Both must be set:
+#   CONSENT_GITHUB_REPO  = "owner/repo-name"   (private, NOT the code repository)
+#   CONSENT_GITHUB_TOKEN = a fine-grained token with Contents: Read and write on that repo only
+CONSENT_GITHUB_REPO = os.getenv("CONSENT_GITHUB_REPO", "").strip()
+CONSENT_GITHUB_TOKEN = os.getenv("CONSENT_GITHUB_TOKEN", "").strip()
+CONSENT_GITHUB_FOLDER = "consented"
 
 # YuNet face detector (OpenCV Zoo, MIT licence). See models/README.md.
 YUNET_MODEL_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"

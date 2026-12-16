@@ -15,7 +15,7 @@ import time
 
 import cv2
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -84,6 +84,7 @@ def health():
         "gender_rule_default": config.GENDER_RULE_ENABLED,
         "developer_password": bool(config.DEVELOPER_PASSWORD),
         "consented_uploads": consent_store.count(),
+        "consent_storage": consent_store.storage(),
         "detector_error": detector_error,
         "limits": {
             "max_upload_mb": config.MAX_UPLOAD_BYTES // (1024 * 1024),
@@ -198,6 +199,40 @@ def developer_check(request: Request):
     if not _developer_ok(request):
         raise _error(401, "wrong_password", "That password isn't right.")
     return {"ok": True}
+
+
+def _shared_photos_allowed(request: Request) -> None:
+    """Shared photos show real people: on GitHub storage a developer password is required."""
+    if consent_store.storage() == "github" and not config.DEVELOPER_PASSWORD:
+        raise _error(403, "password_required",
+                     "Set DEVELOPER_PASSWORD on the server before shared photos can be viewed.")
+    if not _developer_ok(request):
+        raise _error(401, "developer_password", "The developer page needs its password.")
+
+
+@app.get("/api/developer/shared")
+def shared_uploads(request: Request):
+    """For the developer page: the uploads people agreed to share, newest first."""
+    _shared_photos_allowed(request)
+    try:
+        uploads = consent_store.list_uploads()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not list shared photos: %s", type(exc).__name__)
+        raise _error(502, "storage_unreachable", "The photo storage couldn't be reached. Check the token and repository name.")
+    return {"storage": consent_store.storage(), "collection": config.CONSENT_COLLECTION_ENABLED, "uploads": uploads}
+
+
+@app.get("/api/developer/shared/{reference}/{name}")
+def shared_file(reference: str, name: str, request: Request):
+    """One shared photo (or its record.json), for the developer page."""
+    _shared_photos_allowed(request)
+    try:
+        data, kind = consent_store.read_file(reference, name)
+    except KeyError:
+        raise _error(404, "not_found", "That file doesn't exist.")
+    except Exception:  # noqa: BLE001
+        raise _error(502, "storage_unreachable", "The photo storage couldn't be reached.")
+    return Response(content=data, media_type=kind, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/evaluation")

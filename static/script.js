@@ -27,6 +27,7 @@
     targetOptions: $("target-options"), resultsTitle: $("results-title"),
     genderRule: $("gender-rule"), privacyUnless: $("privacy-unless"), restoredNote: $("restored-note"),
     limitationsList: $("limitations-list"), ageSafetyNote: $("age-safety-note"),
+    sharedLoad: $("shared-load"), sharedList: $("shared-list"), sharedNote: $("shared-note"),
     devLogin: $("dev-login"), devPassword: $("dev-password"), devLoginError: $("dev-login-error"), devContent: $("dev-content"),
   };
 
@@ -774,7 +775,7 @@
       `face finder: ${health.detector_ready ? "ready" : "not ready"} · age and gender: ${yes(health.age_model)} · ` +
       `attractiveness: ${yes(health.attractiveness_model)} · same person: ${yes(health.same_person_model)} · ` +
       `up to ${health.limits?.max_photos ?? "?"} photos · photos shared for training: ` +
-      `${health.consent_collection ? `${health.consented_uploads} (in data/consented)` : "collection switched off"}.`;
+      `${health.consent_collection ? `${health.consented_uploads ?? "?"} (${health.consent_storage === "github" ? "private GitHub repository" : "data/consented"})` : "collection switched off"}.`;
   }
 
   function devPass() {
@@ -794,6 +795,57 @@
     } else {
       els.devLoginError.textContent = res ? "That password isn't right." : "Can't reach the server.";
       els.devLoginError.hidden = false;
+    }
+  });
+
+  // ---- developer page: photos people agreed to share -------------------------
+  // Fetched with the developer password; images are loaded as blobs because an
+  // <img> tag can't send the password header.
+  const sharedUrls = [];
+  async function devFetch(url) {
+    const res = await fetch(url, { headers: { "X-Developer-Password": devPass() } });
+    if (!res.ok) {
+      let msg = `The server returned an error (${res.status}).`;
+      try { msg = (await res.json()).detail.message || msg; } catch { /* keep default */ }
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  els.sharedLoad.addEventListener("click", async () => {
+    els.sharedLoad.disabled = true;
+    els.sharedNote.textContent = "Loading…";
+    sharedUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+    try {
+      const d = await (await devFetch("/api/developer/shared")).json();
+      const where = d.storage === "github" ? "your private GitHub repository" : "data/consented on this computer";
+      els.sharedNote.textContent = d.uploads.length
+        ? `${d.uploads.length} shared upload${d.uploads.length > 1 ? "s" : ""}, newest first, kept in ${where}. They show real people: don't share them.`
+        : `No shared photos yet (kept in ${where}).` + (d.collection ? "" : " Collection is switched off (CONSENT_COLLECTION=0).");
+      els.sharedList.replaceChildren(...d.uploads.map((u) => {
+        const photos = el("div", { class: "sh-photos" });
+        for (const name of u.photos) {
+          const btn = el("button", { type: "button", "aria-label": `Open ${name} of ${u.reference}` });
+          photos.append(btn);
+          devFetch(`/api/developer/shared/${u.reference}/${name}`).then((r) => r.blob()).then((b) => {
+            const url = URL.createObjectURL(b);
+            sharedUrls.push(url);
+            btn.append(el("img", { src: url, alt: `${u.reference} ${name}` }));
+            btn.addEventListener("click", () => openViewer(url, `${u.reference} · ${name}`));
+          }).catch(() => btn.append("not found"));
+        }
+        const couples = u.couples.length ? u.couples.map((c) => `${c.pair.join(" & ")} (${c.score})`).join(", ") : "none";
+        return el("li", {},
+          el("div", { class: "sh-head" },
+            el("span", { class: "sh-ref" }, u.reference),
+            el("span", { class: "sh-meta" }, `${(u.saved_at || "").replace("T", " ").replace("+00:00", " UTC")} · ${u.people} people · couples: ${couples}`)),
+          photos);
+      }));
+    } catch (err) {
+      els.sharedNote.textContent = err.message;
+    } finally {
+      els.sharedLoad.disabled = false;
+      els.sharedLoad.textContent = "Refresh";
     }
   });
 

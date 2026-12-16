@@ -374,6 +374,23 @@ At most 40 faces (780 pairs) are analysed. If more are found, the most confident
 - Skin colour and ethnicity are never inferred. Apparent gender and (if installed) an attractiveness rating are estimated, as described above.
 - The page loads two fonts from Google Fonts. Without internet access it falls back to system fonts. Your photo is never sent anywhere except this local server.
 
+
+### Keeping shared photos from the live site (private GitHub repository)
+
+Render's free disk is wiped on every restart, so photos shared on the live site are lost unless they are kept
+elsewhere. The app can save them into a **separate private GitHub repository** (never the code repository: a push
+there would redeploy the site, and it may be public):
+
+1. GitHub → **New repository** → name e.g. `dating-game-shared-photos` → **Private** → tick **Add a README file** → Create.
+2. GitHub → Settings → Developer settings → **Personal access tokens → Fine-grained tokens → Generate new token**:
+   Repository access **Only select repositories** → that repository; Permissions → **Contents: Read and write**. Copy the token.
+3. Render → your service → **Environment** → add `CONSENT_COLLECTION` = `1`, `CONSENT_GITHUB_REPO` =
+   `your-name/dating-game-shared-photos`, `CONSENT_GITHUB_TOKEN` = the token, `DEVELOPER_PASSWORD` = a password.
+4. Developer page (`/#/developer`) → **Shared photos** → enter the password → **Show shared photos**.
+
+Shared photos can only be viewed on the developer page when `DEVELOPER_PASSWORD` is set. Get ethics approval
+before collecting photos of real people.
+
 ## 8. Limitations
 
 - Faces that are small, in profile, covered, blurred or in poor light may be missed. Occasional false detections are possible.
