@@ -59,8 +59,8 @@ LIMITATIONS = [
     "rated by 60 volunteers. It reflects their taste, not a fact, and is unreliable for other groups.",
     "Skin colour is never used. People who may be under 18, or whose faces are too small to check, are never matched.",
     "By default pairs are limited to one man and one woman by apparent gender, so same-sex couples are not "
-    "predicted unless \"Only pair a man and a woman\" is switched off; gender read from a face can be wrong "
-    "(the rule only applies when the model is confident).",
+    "predicted unless \"Only pair a man and a woman\" is switched off. Gender read from a face can be wrong, "
+    "especially for small or distant faces, so a man may occasionally be read as a woman or the other way round.",
     "With several photos, faces are compared with each other to spot the same person twice "
     "(SFace face matching). This only works within one upload: no names, no database, nothing stored. "
     "Look-alikes such as twins can be merged by mistake, and a very different angle can be missed.",

@@ -701,6 +701,18 @@
     run("Finding everyone's matches…");
   });
 
+  // Why a chosen person's best partner can differ from the whole-group result.
+  function groupNote(t) {
+    const mine = t.chosen_partner;
+    if (t.excluded_reason || !mine || !t.group_partner || t.group_partner === mine) return "";
+    const best = t.options.find((o) => o.partner === mine);
+    const taken = best && best.group_partner && best.group_partner !== t.label
+      ? ` ${mine} is paired with ${best.group_partner} there, which adds more to the group overall.` : "";
+    return el("p", { class: "to-group" },
+      `When everyone is matched together, ${t.label} is paired with ${t.group_partner} instead.${taken} ` +
+      `Here you see ${t.label}'s own best match.`);
+  }
+
   function renderTargetOptions(r) {
     const opts = r.prediction.target_options || [];
     const crops = Object.fromEntries(r.crops.map((c) => [c.label, c]));
@@ -712,7 +724,8 @@
             el("img", { src: crops[o.partner].image, alt: "" }),
             el("span", {}, o.partner, o.below_cut_off ? el("span", { class: "to-low" }, " · below the match cut-off") : "",
               el("span", { class: "to-bar", ariaHidden: "true" }, el("span", { style: `width:${o.match_score}%` }))),
-            el("span", { class: "to-score" }, `${o.match_score}/100`)))))));
+            el("span", { class: "to-score" }, `${o.match_score}/100`)))),
+      groupNote(t))));
     els.targetOptions.hidden = !opts.length;
   }
 

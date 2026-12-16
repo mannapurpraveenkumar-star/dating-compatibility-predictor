@@ -10,9 +10,10 @@ OUR STATISTICS ON TOP
   * Apparent gender = male if the mean is 0.5 or more, otherwise female.
   * Confidence = the larger of P(male) and P(female), e.g. 0.93.
 
-The pairing rule (matching/rules.py) only blocks two people as "same gender"
-when BOTH confidences are at least GENDER_CONFIDENT (0.85), so an unsure
-reading never stops a pair. This is how a face looks, not the person's identity.
+The pairing rule (matching/rules.py) blocks two people as "same gender" when
+the chance they look the same gender, worked out from both P(male) values, is
+above 0.5. Small faces are often read wrongly, so a near-50% reading rarely
+blocks anything. This is how a face looks, not the person's identity.
 """
 
 from __future__ import annotations

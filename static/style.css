@@ -421,3 +421,4 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .dev-login input { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #d8c6ce; font: inherit; }
 .phone-only { display: none; }
 @media (max-width: 760px) { .phone-only { display: inline; } }
+.target-options .to-group { margin: 10px 0 0; font-size: .9rem; color: var(--ink-soft); max-width: 640px; }

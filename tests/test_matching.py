@@ -174,14 +174,17 @@ def test_every_person_gets_a_status():
     assert status["Person D"]["status"] == "unpaired" and "below" in status["Person D"]["detail"]
 
 
-def test_gender_rule_blocks_only_confident_same_gender_pairs(monkeypatch):
+def test_gender_rule_blocks_pairs_that_more_likely_look_the_same_gender(monkeypatch):
     from app import config
     a, b = face(0, 100), face(1, 190)
     assert scored(a, b, person(gender="female"), person(gender="female"))["blocked"] == "same apparent gender"
     assert scored(a, b, person(gender="female"), person(gender="male"))["blocked"] is None
     unsure = person(gender="female")
-    unsure["age"]["gender"]["confidence"] = 0.7          # below GENDER_CONFIDENT: never blocks
-    assert scored(a, b, unsure, person(gender="female"))["blocked"] is None
+    unsure["age"]["gender"]["confidence"] = 0.7          # 70% female + confident female: likely the same
+    assert scored(a, b, unsure, person(gender="female"))["blocked"] == "same apparent gender"
+    coin = person(gender="male")
+    coin["age"]["gender"]["confidence"] = 0.52           # a near coin-flip reading next to a woman: allowed
+    assert scored(a, b, coin, person(gender="female"))["blocked"] is None
     monkeypatch.setattr(config, "GENDER_RULE_ENABLED", False)
     assert scored(a, b, person(gender="female"), person(gender="female"))["blocked"] is None
 
@@ -272,3 +275,10 @@ def test_unknown_targets_are_ignored_and_repeats_map_to_the_kept_person():
     people = _people("Person A", "Person B")
     people["Person B"]["duplicate_of"] = "Person A"
     assert clean_targets(["Person Z", "Person B", "Person A"], people) == ["Person A"]
+
+
+def test_same_gender_chance():
+    from app.matching.rules import same_gender_chance
+    g = lambda who, c: {"apparent": who, "confidence": c}
+    assert same_gender_chance(g("female", 0.65), g("female", 0.65)) == pytest.approx(0.545)   # blocked (> 0.5)
+    assert same_gender_chance(g("male", 0.52), g("female", 0.93)) == pytest.approx(0.4828)    # allowed

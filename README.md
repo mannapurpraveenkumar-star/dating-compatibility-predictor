@@ -91,10 +91,12 @@ posed photo, so how big a smile is says nothing about a relationship.
 **Man–woman rule.** Pairs must be one man and one woman by *apparent* gender
 (from the InsightFace model). Testing showed why: without it, two young women in
 matching white tops were paired over the real couples next to them. The rule
-applies only when the model is at least 85% sure about **both** people. In
-testing it read one grandfather as female with 70% confidence, so he was
-correctly not blocked. Turn the rule off with `GENDER_RULE_ENABLED = False` in
-`app\config.py`. It means same-sex couples are never predicted.
+uses the model's probabilities: from each person's chance of looking male it works out the chance that the two
+look the **same** gender, and blocks the pair when that is above 50% (`GENDER_SAME_LIMIT` in `app\config.py`).
+An earlier version only blocked when the model was 85% sure about both people, but in a crowd photo many small
+faces were read at 60–70% and two women were paired. The trade-off: a man read as "70% female" (it happened with
+one grandfather) is now blocked from pairing with a woman. Raise `GENDER_SAME_LIMIT` to 0.7 to be more lenient.
+Users can untick **Only pair a man and a woman** to allow any pairing.
 
 The score is the weighted average of the features that could be measured. If a
 feature can't be measured (e.g. no outfit visible), it is skipped and the other
@@ -341,7 +343,7 @@ research), `limitations`, `annotated_image` and `crops` (base64 data URLs),
 | Estimated age | Average of `genderage.onnx` (InsightFace; median of 6 views) and `age_googlenet.onnx` (Adience bands; median expected age over 4 views) |
 | Child check | `age_googlenet.onnx`: average probability of age 0–12 across 4 views (2 crop sizes, mirrored) |
 | Expression | `emotion-ferplus-8.onnx` (FER+): "happiness" share of 8 expressions. Logged only, not scored |
-| Apparent gender | `genderage.onnx` (InsightFace) gender output, averaged over 6 views; used only for the man–woman rule when 85%+ confident |
+| Apparent gender | `genderage.onnx` (InsightFace) gender output, averaged over 6 views; used only for the man–woman rule (blocks a pair when they more likely look the same gender than not) |
 | Outfit colour | Dominant k-means colour (CIELAB) of the area 1.3 to 2.1 face-heights below the top of the face |
 | Height in photo | Difference in face-top position, in face-heights; compared only when face sizes are within 70% of each other |
 

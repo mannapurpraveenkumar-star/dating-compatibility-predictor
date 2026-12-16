@@ -193,12 +193,26 @@ def predict(scored_pairs: list[dict], people: dict[str, dict], n_faces: int,
               "targets": targets}
     if targets:
         reasons = {e["label"]: e["reason"] for e in excluded}
+        # The whole-group result, so the page can explain when a chosen person's own best
+        # partner differs from the partner they get when everyone is matched together.
+        group = best_matching([p for p in ranked if p["match_score"] >= MIN_MATCH_SCORE])
+        group_partner = {}
+        for p in group:
+            group_partner[p["a"]], group_partner[p["b"]] = p["b"], p["a"]
+        chosen_partner = {}
+        for p in pairs:
+            chosen_partner[p["pair"][0]], chosen_partner[p["pair"][1]] = p["pair"][1], p["pair"][0]
         result["target_options"] = [{
             "label": t,
+            "group_partner": group_partner.get(t),
+            "chosen_partner": chosen_partner.get(t),
             "excluded_reason": reasons.get(t),
             "options": [{"partner": p["b"] if p["a"] == t else p["a"], "match_score": p["match_score"],
-                         "level": match_level(p["match_score"]), "below_cut_off": p["match_score"] < MIN_MATCH_SCORE}
-                        for p in ranked if t in (p["a"], p["b"])][:TOP_OPTIONS],
+                         "level": match_level(p["match_score"]), "below_cut_off": p["match_score"] < MIN_MATCH_SCORE,
+                         "group_partner": group_partner.get(p["b"] if p["a"] == t else p["a"])}
+                        for p in sorted((p for p in ranked if t in (p["a"], p["b"])),   # chosen partner first on a tie
+                                        key=lambda p: (-p["match_score"], chosen_partner.get(t) not in (p["a"], p["b"])))
+                        ][:TOP_OPTIONS],
         } for t in targets]
     if pairs:
         result.update({k: pairs[0][k] for k in ("pair", "match_score", "level", "reasons")})

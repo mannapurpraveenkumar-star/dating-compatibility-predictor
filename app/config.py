@@ -75,11 +75,13 @@ ADULT_MIN_AGE = 21             # estimated age must be at least this (margin abo
 CHILD_SIGNAL_LIMIT = 0.35      # band model's average probability of age 12 or under, across 4 views
 
 # ---- Apparent gender rule -------------------------------------------------
-# Predicted pairs must be one man and one woman, because in this project's photos
-# the couples are parents. This rules out same-sex couples, and gender read from a
-# face can be wrong, so it only applies when the model is confident for BOTH people.
+# Predicted pairs must be one man and one woman (users can untick this per analysis).
+# Gender read from a face can be wrong, especially for small faces, so the rule uses
+# the model's probabilities: from each person's P(male) it works out the chance the
+# two look the SAME gender, P(same) = pA*pB + (1-pA)*(1-pB), and blocks the pair when
+# that is above GENDER_SAME_LIMIT, i.e. when they more likely look the same than not.
 GENDER_RULE_ENABLED = True     # the default; users can switch it off per analysis
-GENDER_CONFIDENT = 0.85
+GENDER_SAME_LIMIT = 0.5       # 0.7 is more lenient: only clearly same-gender pairs are blocked
 
 # ---- Attribute thresholds (documented in README) -------------------------
 SMILE_THRESHOLD = 0.5          # FER+ "happiness" share needed to call a face smiling
