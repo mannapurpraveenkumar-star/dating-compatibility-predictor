@@ -194,7 +194,31 @@
     selectionChanged();
   }
 
+  // Wipe everything shown about an earlier analysis, so nothing from old photos stays on the page.
+  function clearResults() {
+    lastResult = null;
+    try { sessionStorage.removeItem("dg-last-result"); } catch { /* nothing kept */ }
+    answers = null;
+    targets = [];
+    els.results.hidden = true;
+    for (const node of [els.annotatedList, els.matchList, els.otherPairs, els.peopleSimple, els.targetOptions,
+      els.focusList, els.limitationsList]) node.replaceChildren();
+    els.couplesFigure.hidden = true;
+    els.couplesImg.removeAttribute("src");
+    els.consentThanks.hidden = true;
+    els.restoredNote.hidden = true;
+    els.devResults.hidden = true;
+    els.devEmpty.hidden = false;
+    els.genderRule.checked = genderRuleDefault;
+    if (factors.length) {                 // sliders back to the default weights
+      weights = Object.fromEntries(factors.map((f) => [f.key, f.default_weight]));
+      renderWeights();
+    }
+    if (currentView() !== "main" && currentView() !== "dev") location.hash = "#/";
+  }
+
   function selectionChanged() {
+    if (lastResult) clearResults();       // new or removed photos: the old results no longer apply
     answers = null;                       // age answers belong to the old set of faces
     targets = [];                         // so do the chosen people
     els.restoredNote.hidden = true;
@@ -221,7 +245,7 @@
   }
 
   els.input.addEventListener("change", () => addFiles(els.input.files));
-  els.change.addEventListener("click", clearFiles);
+  els.change.addEventListener("click", () => { startAgain(); setStatus("Cleared. Add photos to start again."); });
 
   ["dragenter", "dragover"].forEach((t) =>
     els.drop.addEventListener(t, (e) => { e.preventDefault(); els.drop.classList.add("dragging"); }));
@@ -953,19 +977,18 @@
   els.dlMd.addEventListener("click", () => lastResult && download(lastResult.report_markdown, "text/markdown", "md"));
 
   // ---- start again --------------------------------------------------------
-  els.again.addEventListener("click", () => {
+  // "Start again": back to an empty page, as if it had just been opened.
+  function startAgain() {
     if (location.hash && location.hash !== "#/") location.hash = "#/";
-    lastResult = null;
+    clearResults();
     els.form.reset();
     clearFiles();
-    els.results.hidden = true;
-    els.annotatedList.replaceChildren();
-    els.otherPairs.replaceChildren();
-    els.consentThanks.hidden = true;
     els.consent.checked = false;
+    askedToKeep = false;
     showError("");
     setStatus("");
-    window.scrollTo({ top: 0 });
-    els.input.focus();
-  });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    els.input.focus({ preventScroll: true });
+  }
+  els.again.addEventListener("click", startAgain);
 })();
