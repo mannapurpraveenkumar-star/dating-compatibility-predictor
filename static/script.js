@@ -44,7 +44,16 @@
   let genderRuleDefault = true;
   let restoring = false;
   let targets = [];          // people to find matches for ("Find a match for someone"); empty = everyone
-  let askedToKeep = false;   // consent is sent with the first analysis only, never with recalculations
+  let askedToKeep = false;
+  let runId = 0;             // which analysis is current; an older one finishing late is ignored
+  let inFlight = null;       // AbortController of the analysis being waited for
+
+  // Photos changed or "Start again" while an analysis was running: stop waiting for it,
+  // so its results (for photos no longer chosen) never appear.
+  function cancelRun() {
+    runId++;
+    if (inFlight) { inFlight.abort(); inFlight = null; }
+  }   // consent is sent with the first analysis only, never with recalculations
 
   // ---- helpers -------------------------------------------------------------
   function el(tag, props = {}, ...children) {
@@ -206,6 +215,7 @@
     els.couplesFigure.hidden = true;
     els.couplesImg.removeAttribute("src");
     els.consentThanks.hidden = true;
+    els.consent.checked = false;          // consent was for the old photos; ask again for new ones
     els.restoredNote.hidden = true;
     els.devResults.hidden = true;
     els.devEmpty.hidden = false;
@@ -218,6 +228,7 @@
   }
 
   function selectionChanged() {
+    if (inFlight) cancelRun();            // an analysis of the old photos is running: drop it
     if (lastResult) clearResults();       // new or removed photos: the old results no longer apply
     answers = null;                       // age answers belong to the old set of faces
     targets = [];                         // so do the chosen people
@@ -276,15 +287,19 @@
       return;
     }
     showError("");
+    cancelRun();
+    const myRun = runId;
     for (const b of [els.analyse, els.change, els.findPairs, els.recalc, els.focusGo, els.focusClear]) b.disabled = true;
     const started = Date.now();
     const tick = () => {
+      if (myRun !== runId) return;
       const secs = Math.round((Date.now() - started) / 1000);
       setStatus(`${message} ${secs} s` + (secs >= 6 ? " · this can take up to a minute for big groups or several photos." : ""), true);
     };
     tick();
     const ticker = setInterval(tick, 1000);
     const controller = new AbortController();
+    inFlight = controller;
     const timeout = setTimeout(() => controller.abort(), 180_000);
 
     const body = new FormData();
@@ -302,6 +317,7 @@
       const res = await fetch("/api/analyse", { method: "POST", body, signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch { /* non-JSON error page */ }
+      if (myRun !== runId) return;              // the photos changed meanwhile: these results are stale
       if (!res.ok) {
         const msg = data && data.detail && (data.detail.message || data.detail);
         throw new Error(typeof msg === "string" ? msg : `The server returned an error (${res.status}).`);
@@ -313,6 +329,7 @@
       catch { /* too big or storage blocked: results just won't survive a reload */ }
       setStatus(data.measurements_reused ? "Updated." : "Analysis complete.");
     } catch (err) {
+      if (myRun !== runId) return;              // cancelled because the photos changed: nothing to report
       const msg = err.name === "AbortError"
         ? "This is taking too long, so it was stopped. Try fewer or smaller photos, or try again in a minute."
         : err instanceof TypeError ? "Can't reach the server. Check your connection, then try again." : err.message;
@@ -321,6 +338,7 @@
     } finally {
       clearInterval(ticker);
       clearTimeout(timeout);
+      if (inFlight === controller) inFlight = null;
       els.analyse.disabled = !files.length;
       for (const b of [els.change, els.findPairs, els.recalc, els.focusClear]) b.disabled = false;
       updateFocusButton();
@@ -650,6 +668,7 @@
     renderPeopleSimple(r);
     els.otherPairsLink.hidden = n < 2;
     els.limitationsList.replaceChildren(...(r.limitations || []).map((x) => el("li", {}, x)));
+    els.weightsPanel.hidden = n < 2;      // with fewer than two people there is nothing to weigh
     els.ageSafetyNote.hidden = !p.excluded_people.some((x) => x.reason === "may be under 18");
     if (typeof r.gender_rule === "boolean") els.genderRule.checked = r.gender_rule;
 
@@ -979,6 +998,7 @@
   // ---- start again --------------------------------------------------------
   // "Start again": back to an empty page, as if it had just been opened.
   function startAgain() {
+    cancelRun();
     if (location.hash && location.hash !== "#/") location.hash = "#/";
     clearResults();
     els.form.reset();
